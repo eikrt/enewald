@@ -28,3 +28,7 @@ architecture.png
 *.md
 !/README.md
 CLAUDE.md
+
+# AI
+
+.claude/
