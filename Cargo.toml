@@ -1,0 +1,32 @@
+[package]
+name = "enewald"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+anyhow = "1.0.105"
+blake3 = "1.8.9"
+memchr = "2.8.3"
+clap = { version = "4.6.10", features = ["derive"] }
+mlua = { version = "0.12.3", features = ["lua54", "vendored"] }
+object = { version = "0.41.0", default-features = false, features = ["read", "std"] }
+rayon = "1.12.0"
+serde_json = "1.0.154"
+ed25519-dalek = "2"
+sha2 = "0.10"
+# The native store (src/native/): binary caches over HTTP, xz/zstd NARs.
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+liblzma = { version = "0.4", features = ["static"] }
+zstd = "0.13"
+libc = "0.2"
+flate2 = "1"
+tar = { version = "0.4", default-features = false }
+# enewald install: the installer's TUI (crossterm only: it must build for FreeBSD)
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
+
+# enewald-eval (eval/): the Nix evaluator, Snix plus our store glue. A separate
+# program, GPL-3.0 like Snix, that enewald runs as a subprocess.
+[workspace]
+members = [".", "eval"]
+default-members = [".", "eval"]

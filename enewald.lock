@@ -1,0 +1,50 @@
+{
+  "cache": {
+    "publicKeys": [
+      "enewald-cache-1:Ga/7VhtFKhaSweQjAXQJXeUUtbJ/8AQ+MdNYJ/BQzzc=",
+      "enewald-cache-2:ImXm0ckKXb4+scVvOVJh3QVcrX7H7RQvALurb4FyBOc="
+    ],
+    "signer": {
+      "builder": "enewald-builder",
+      "key": "enewald-cache-2"
+    },
+    "url": "file:///Users/eino/.local/share/enewald/cache?compression=zstd"
+  },
+  "nixpkgs": {
+    "narHash": "sha256-XK4KceonkwD8LuMAt/vNrz982mXJM5jeHAxMwsUXXAQ=",
+    "path": "/nix/store/rhsxvv1380jmchb5p3a43d24mhlmp2ry-source",
+    "rev": "6510408d147d8c5e6d76043e899e9251756f6a75",
+    "url": "https://github.com/NixOS/nixpkgs/archive/6510408d147d8c5e6d76043e899e9251756f6a75.tar.gz"
+  },
+  "recipes": {
+    "narHash": "sha256-Hfl9A4usKwYGnChwu7m/qtOPWRkQu/Ljtv9dfVyYA20=",
+    "path": "/nix/store/rqnv2278vxy0s47ldbkrxjyqfnv0v5xq-source"
+  },
+  "seeds": {
+    "aarch64-freebsd": {
+      "narHash": "sha256:07255rz0f665jjqciwmz7by279k674607cd6q8m7r6xyl54ixxl3",
+      "path": "/nix/store/rrrd6x7826j58lpk72lwvnmdxhca0r69-enewald-aarch64-unknown-freebsd-0.1.0"
+    },
+    "aarch64-linux": {
+      "narHash": "sha256:1llv7737cnr7xvdfg3byjd3fn3vpqdvsaw1apvwgr6lxsvg116rn",
+      "path": "/nix/store/zcgn1ifga6yn955a6cxm9qp9rdij92yn-enewald-static-aarch64-unknown-linux-musl-0.1.0"
+    },
+    "autotools-aarch64-linux": {
+      "narHash": "sha256:1jy0y80rybma9alaqyd9nvhqs2vxw1402dhzlbj20c8yck11i4qz",
+      "path": "/nix/store/z3swc2bicqdaysixyxh9ijhw94sz6vm6-enewald-autotools-seed-aarch64-linux"
+    },
+    "busybox-aarch64-linux": {
+      "narHash": "sha256:1igly79msprxxcsvybsrwm4z853bm7gc66f381sp8x1gc7dh9nk1",
+      "path": "/nix/store/28nzi2v91ncawdkjvi3n5cxkr5h56y20-busybox-static-aarch64-unknown-linux-musl-1.37.0"
+    },
+    "freebsd-sdk-aarch64-linux": {
+      "narHash": "sha256:1qwhcgj8lg1mamdjza2fr27f5m3snsbsv3ppmrh8bxwrlvdq3gsr",
+      "path": "/nix/store/qkq8vb6ibdyq6yljp8rmjw2w4vrdb3rk-enewald-freebsd-sdk-seed-aarch64-linux"
+    },
+    "linux-kernel-aarch64-linux": {
+      "narHash": "sha256:1lvjrnxjckr50wqsh7jqvlp49dpkibvnadfbxiykc5mwjniwwgzd",
+      "path": "/nix/store/wk932128rba41dglqvgb7jcd62m7vcik-linux-6.18.55"
+    }
+  },
+  "version": 1
+}

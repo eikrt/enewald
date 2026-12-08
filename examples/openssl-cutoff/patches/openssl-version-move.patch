@@ -1,0 +1,12 @@
+diff -ru a/util/libcrypto.num b/util/libcrypto.num
+--- a/util/libcrypto.num	2026-12-04 19:38:01
++++ b/util/libcrypto.num	2026-12-04 19:38:01
+@@ -2529,7 +2529,7 @@
+ ENGINE_load_ssl_client_cert             2584	3_0_0	EXIST::FUNCTION:DEPRECATEDIN_3_0,ENGINE
+ X509_STORE_CTX_set_verify_cb            2585	3_0_0	EXIST::FUNCTION:
+ CRYPTO_clear_realloc                    2586	3_0_0	EXIST::FUNCTION:
+-OPENSSL_strnlen                         2587	3_0_0	EXIST::FUNCTION:
++OPENSSL_strnlen                         2587	3_5_0	EXIST::FUNCTION:
+ IDEA_ecb_encrypt                        2588	3_0_0	EXIST::FUNCTION:DEPRECATEDIN_3_0,IDEA
+ ASN1_STRING_set_default_mask            2589	3_0_0	EXIST::FUNCTION:
+ TS_VERIFY_CTX_add_flags                 2590	3_0_0	EXIST::FUNCTION:TS

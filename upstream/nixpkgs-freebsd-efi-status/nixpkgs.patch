@@ -1,0 +1,24 @@
+diff -ru a/pkgs/os-specific/bsd/freebsd/patches/14.2/stand-label.patch b/pkgs/os-specific/bsd/freebsd/patches/14.2/stand-label.patch
+--- a/pkgs/os-specific/bsd/freebsd/patches/14.2/stand-label.patch	2026-12-04 22:42:57
++++ b/pkgs/os-specific/bsd/freebsd/patches/14.2/stand-label.patch	2026-12-04 22:42:57
+@@ -176,7 +176,7 @@
+ +efipart_get_volname(EFI_HANDLE h, char *dest, int size)
+ +{
+ +	EFI_PARTITION_INFO *partinfo;
+-+	int status;
+++	EFI_STATUS status;
+ +
+ +	status = OpenProtocolByHandle(h, &partinfo_guid, (void **)&partinfo);
+ +	if (EFI_ERROR(status)) {
+diff -ru a/pkgs/os-specific/bsd/freebsd/patches/15.0/stand-label.patch b/pkgs/os-specific/bsd/freebsd/patches/15.0/stand-label.patch
+--- a/pkgs/os-specific/bsd/freebsd/patches/15.0/stand-label.patch	2026-12-04 22:42:57
++++ b/pkgs/os-specific/bsd/freebsd/patches/15.0/stand-label.patch	2026-12-04 22:42:57
+@@ -176,7 +176,7 @@
+ +efipart_get_volname(EFI_HANDLE h, char *dest, int size)
+ +{
+ +	EFI_PARTITION_INFO *partinfo;
+-+	int status;
+++	EFI_STATUS status;
+ +
+ +	status = OpenProtocolByHandle(h, &partinfo_guid, (void **)&partinfo);
+ +	if (EFI_ERROR(status)) {

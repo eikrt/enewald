@@ -1,0 +1,12 @@
+diff -ru a/crypto/lhash/lhash.c b/crypto/lhash/lhash.c
+--- a/crypto/lhash/lhash.c	2026-12-04 19:38:01
++++ b/crypto/lhash/lhash.c	2026-12-04 19:38:01
+@@ -37,7 +37,7 @@
+ 
+ #undef MIN_NODES
+ #define MIN_NODES 16
+-#define UP_LOAD (2 * LH_LOAD_MULT) /* load times 256 (default 2) */
++#define UP_LOAD (3 * LH_LOAD_MULT) /* enewald: implementation-only change (was 2) */
+ #define DOWN_LOAD (LH_LOAD_MULT) /* load times 256 (default 1) */
+ 
+ static int expand(OPENSSL_LHASH *lh);

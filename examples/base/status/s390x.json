@@ -1,0 +1,317 @@
+{
+  "packages": {
+    "bash": {
+      "built": true,
+      "smoke": {
+        "binaries": 2,
+        "ignored": [],
+        "ok": 2,
+        "results": {
+          "bash": true,
+          "sh": true
+        }
+      }
+    },
+    "bzip2": {
+      "built": true,
+      "smoke": {
+        "binaries": 3,
+        "ignored": [
+          "bzip2recover"
+        ],
+        "ok": 3,
+        "results": {
+          "bunzip2": true,
+          "bzcat": true,
+          "bzip2": true
+        }
+      }
+    },
+    "coreutils": {
+      "built": true,
+      "smoke": {
+        "binaries": 39,
+        "ignored": [
+          "false"
+        ],
+        "ok": 39,
+        "results": {
+          "[": true,
+          "arch": true,
+          "b2sum": true,
+          "base32": true,
+          "base64": true,
+          "basename": true,
+          "basenc": true,
+          "cat": true,
+          "chcon": true,
+          "chgrp": true,
+          "chmod": true,
+          "chown": true,
+          "chroot": true,
+          "cksum": true,
+          "comm": true,
+          "coreutils": true,
+          "cp": true,
+          "csplit": true,
+          "cut": true,
+          "date": true,
+          "dd": true,
+          "df": true,
+          "dir": true,
+          "dircolors": true,
+          "dirname": true,
+          "du": true,
+          "echo": true,
+          "env": true,
+          "expand": true,
+          "expr": true,
+          "factor": true,
+          "fmt": true,
+          "fold": true,
+          "groups": true,
+          "head": true,
+          "hostid": true,
+          "id": true,
+          "install": true,
+          "join": true
+        }
+      }
+    },
+    "curlMinimal": {
+      "built": true,
+      "smoke": {
+        "binaries": 1,
+        "ignored": [],
+        "ok": 1,
+        "results": {
+          "curl": true
+        }
+      }
+    },
+    "diffutils": {
+      "built": true,
+      "smoke": {
+        "binaries": 4,
+        "ignored": [],
+        "ok": 4,
+        "results": {
+          "cmp": true,
+          "diff": true,
+          "diff3": true,
+          "sdiff": true
+        }
+      }
+    },
+    "file": {
+      "built": true,
+      "smoke": {
+        "binaries": 1,
+        "ignored": [],
+        "ok": 1,
+        "results": {
+          "file": true
+        }
+      }
+    },
+    "findutils": {
+      "built": true,
+      "smoke": {
+        "binaries": 2,
+        "ignored": [],
+        "ok": 2,
+        "results": {
+          "find": true,
+          "xargs": true
+        }
+      }
+    },
+    "gawk": {
+      "built": true,
+      "smoke": {
+        "binaries": 2,
+        "ignored": [],
+        "ok": 2,
+        "results": {
+          "awk": true,
+          "gawk": true
+        }
+      }
+    },
+    "gnugrep": {
+      "built": true,
+      "smoke": {
+        "binaries": 1,
+        "ignored": [],
+        "ok": 1,
+        "results": {
+          "grep": true
+        }
+      }
+    },
+    "gnused": {
+      "built": true,
+      "smoke": {
+        "binaries": 1,
+        "ignored": [],
+        "ok": 1,
+        "results": {
+          "sed": true
+        }
+      }
+    },
+    "gnutar": {
+      "built": true,
+      "smoke": {
+        "binaries": 1,
+        "ignored": [],
+        "ok": 1,
+        "results": {
+          "tar": true
+        }
+      }
+    },
+    "gzip": {
+      "built": true,
+      "smoke": {
+        "binaries": 1,
+        "ignored": [],
+        "ok": 1,
+        "results": {
+          "gzip": true
+        }
+      }
+    },
+    "less": {
+      "built": true,
+      "smoke": {
+        "binaries": 1,
+        "ignored": [],
+        "ok": 1,
+        "results": {
+          "less": true
+        }
+      }
+    },
+    "openssl": {
+      "built": true,
+      "smoke": {
+        "binaries": 1,
+        "ignored": [
+          "c_rehash"
+        ],
+        "ok": 1,
+        "results": {
+          "openssl": true
+        }
+      }
+    },
+    "util-linux": {
+      "built": true,
+      "smoke": {
+        "binaries": 39,
+        "ignored": [
+          "chmem"
+        ],
+        "ok": 39,
+        "results": {
+          "addpart": true,
+          "agetty": true,
+          "bits": true,
+          "blkdiscard": true,
+          "blkid": true,
+          "blkpr": true,
+          "blkzone": true,
+          "blockdev": true,
+          "cal": true,
+          "chcpu": true,
+          "chfn": true,
+          "choom": true,
+          "chrt": true,
+          "chsh": true,
+          "col": true,
+          "colcrt": true,
+          "colrm": true,
+          "column": true,
+          "copyfilerange": true,
+          "coresched": true,
+          "ctrlaltdel": true,
+          "delpart": true,
+          "dmesg": true,
+          "eject": true,
+          "enosys": true,
+          "exch": true,
+          "fadvise": true,
+          "fallocate": true,
+          "fdisk": true,
+          "fincore": true,
+          "findfs": true,
+          "findmnt": true,
+          "flock": true,
+          "fsck": true,
+          "fsck.cramfs": true,
+          "fsck.minix": true,
+          "fsfreeze": true,
+          "fstrim": true,
+          "getino": true
+        }
+      }
+    },
+    "xz": {
+      "built": true,
+      "smoke": {
+        "binaries": 9,
+        "ignored": [],
+        "ok": 9,
+        "results": {
+          "lzcat": true,
+          "lzma": true,
+          "lzmadec": true,
+          "lzmainfo": true,
+          "unlzma": true,
+          "unxz": true,
+          "xz": true,
+          "xzcat": true,
+          "xzdec": true
+        }
+      }
+    },
+    "zlib": {
+      "built": true,
+      "smoke": {
+        "binaries": 0,
+        "ignored": [],
+        "ok": 0,
+        "results": {}
+      }
+    },
+    "zstd": {
+      "built": true,
+      "smoke": {
+        "binaries": 4,
+        "ignored": [],
+        "ok": 4,
+        "results": {
+          "unzstd": true,
+          "zstd": true,
+          "zstdcat": true,
+          "zstdmt": true
+        }
+      }
+    }
+  },
+  "platform": {
+    "build": "aarch64-linux",
+    "canExecute": true,
+    "cross": true,
+    "host": "s390x-unknown-linux-gnu",
+    "is64bit": true,
+    "isBigEndian": true,
+    "libc": "glibc"
+  },
+  "spec_platform": {
+    "cross": "s390x",
+    "system": "aarch64-linux",
+    "target": "s390x"
+  }
+}

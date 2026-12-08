@@ -1,0 +1,30 @@
+# Rust build output
+/target/
+
+# Nix build result links (nix-build, `enewald build -o result`)
+result
+result-*
+/e
+/r
+
+# Disk images and other large generated artifacts
+*.img
+*.qcow2
+*.raw
+*.iso
+*.vmdk
+*.vdi
+*.vhdx
+
+# Generated diagram render (keep the .yaml/.svg sources)
+architecture.png
+
+# Editor / OS noise
+.DS_Store
+*.swp
+.direnv/
+
+# Markdown notes and agent instructions (kept local)
+*.md
+!/README.md
+CLAUDE.md

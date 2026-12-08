@@ -1,0 +1,38 @@
+{
+  "build": "aarch64-linux",
+  "derivations": 776,
+  "host": "aarch64-unknown-linux-gnu",
+  "nixpkgs": {
+    "narHash": "sha256-XK4KceonkwD8LuMAt/vNrz982mXJM5jeHAxMwsUXXAQ=",
+    "path": "/nix/store/rhsxvv1380jmchb5p3a43d24mhlmp2ry-source"
+  },
+  "packages": [
+    "enewald"
+  ],
+  "seeds": [
+    {
+      "drv": "/nix/store/bzc8c7cq3wlaxx2iaa1ncisrqav9f61s-rust-1.98.1-aarch64-unknown-linux-gnu.tar.gz.drv",
+      "hash": "sha256-8AuldmRc72WOHe7Zb6uPcHlY6dWICLFjQ0SLXRxPdAc=",
+      "kind": "rust",
+      "mode": "flat",
+      "name": "rust-1.98.1-aarch64-unknown-linux-gnu.tar.gz",
+      "url": "https://static.rust-lang.org/dist/rust-1.98.1-aarch64-unknown-linux-gnu.tar.gz"
+    },
+    {
+      "drv": "/nix/store/b06jcm5pmbsx4zkkshanqh0qrlmyj1dd-bootstrap-tools.tar.xz.drv",
+      "hash": "sha256-UMxy45J05Zj6xP5g40ilOVUoAijM4gp5PFxqUwIK0jY=",
+      "kind": "stdenv",
+      "mode": "flat",
+      "name": "bootstrap-tools.tar.xz",
+      "url": "http://tarballs.nixos.org/stdenv/aarch64-unknown-linux-gnu/a1bab9e494f5f4939442a57a58d0449a109593fe/bootstrap-tools.tar.xz"
+    },
+    {
+      "drv": "/nix/store/8m072qjal41rlgrlayrv5x353varh37m-busybox.drv",
+      "hash": "sha256-LyuqlpB8Oe880+Myj1uhLhDsjpTg7LNO/qIPF1BNHvk=",
+      "kind": "stdenv",
+      "mode": "nar",
+      "name": "busybox",
+      "url": "http://tarballs.nixos.org/stdenv/aarch64-unknown-linux-gnu/a1bab9e494f5f4939442a57a58d0449a109593fe/busybox"
+    }
+  ]
+}

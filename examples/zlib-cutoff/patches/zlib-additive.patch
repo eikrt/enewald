@@ -1,0 +1,36 @@
+diff -ru a/zlib.h b/zlib.h
+--- a/zlib.h	2026-12-04 18:22:54
++++ b/zlib.h	2026-12-04 18:22:54
+@@ -1214,6 +1214,7 @@
+ */
+ 
+ ZEXTERN uLong ZEXPORT zlibCompileFlags(void);
++ZEXTERN int ZEXPORT zlibEnewaldExtra(void);
+ /* Return flags indicating compile-time options.
+ 
+     Type sizes, two bits each, 00 = 16 bits, 01 = 32, 10 = 64, 11 = other:
+diff -ru a/zlib.map b/zlib.map
+--- a/zlib.map	2026-12-04 18:22:54
++++ b/zlib.map	2026-12-04 18:22:54
+@@ -23,6 +23,7 @@
+     gzclearerr;
+     gzungetc;
+     zlibCompileFlags;
++    zlibEnewaldExtra;
+ } ZLIB_1.2.0;
+ 
+ ZLIB_1.2.0.8 {
+diff -ru a/zutil.c b/zutil.c
+--- a/zutil.c	2026-12-04 18:22:54
++++ b/zutil.c	2026-12-04 18:22:54
+@@ -28,6 +28,10 @@
+     return ZLIB_VERSION;
+ }
+ 
++int ZEXPORT zlibEnewaldExtra(void) {
++    return 42;
++}
++
+ uLong ZEXPORT zlibCompileFlags(void) {
+     uLong flags;
+ 

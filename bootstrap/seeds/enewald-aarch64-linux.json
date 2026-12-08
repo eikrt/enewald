@@ -1,0 +1,13 @@
+{
+  "comment": "The static enewald seed (enewald.lua --set static=true): enewald_0 for a machine with no Nix (selfhost.lua). Any earlier enewald can build any later one, so this names one seed, not the current tree's.",
+  "system": "aarch64-linux",
+  "host": "aarch64-unknown-linux-musl",
+  "path": "/nix/store/zcgn1ifga6yn955a6cxm9qp9rdij92yn-enewald-static-aarch64-unknown-linux-musl-0.1.0",
+  "narHash": "sha256:1llv7737cnr7xvdfg3byjd3fn3vpqdvsaw1apvwgr6lxsvg116rn",
+  "nixpkgs": "/nix/store/rhsxvv1380jmchb5p3a43d24mhlmp2ry-source",
+  "source": "working tree of 2026-12-06 (uncommitted; on top of 9551072)",
+  "verified": [
+    "built by Nix (aarch64-linux builder)",
+    "built by enewald inside the selfhost VM (no Nix), 476 s: same path and NAR hash"
+  ]
+}

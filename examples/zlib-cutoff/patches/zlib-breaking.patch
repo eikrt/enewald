@@ -1,0 +1,69 @@
+diff -ru a/test/example.c b/test/example.c
+--- a/test/example.c	2026-12-04 18:28:31
++++ b/test/example.c	2026-12-04 18:28:31
+@@ -510,7 +510,7 @@
+     }
+ 
+     printf("zlib version %s = 0x%04x, compile flags = 0x%lx\n",
+-            ZLIB_VERSION, (unsigned)ZLIB_VERNUM, zlibCompileFlags());
++            ZLIB_VERSION, (unsigned)ZLIB_VERNUM, zlibBuildFlags());
+ 
+     compr    = (Byte*)calloc((uInt)comprLen, 1);
+     uncompr  = (Byte*)calloc((uInt)uncomprLen, 1);
+diff -ru a/zconf.h b/zconf.h
+--- a/zconf.h	2026-12-04 18:28:31
++++ b/zconf.h	2026-12-04 18:28:31
+@@ -145,7 +145,7 @@
+ #    define zcalloc               z_zcalloc
+ #    define zcfree                z_zcfree
+ #  endif
+-#  define zlibCompileFlags      z_zlibCompileFlags
++#  define zlibBuildFlags      z_zlibBuildFlags
+ #  define zlibVersion           z_zlibVersion
+ 
+ /* all zlib typedefs in zlib.h and zconf.h */
+diff -ru a/zlib.h b/zlib.h
+--- a/zlib.h	2026-12-04 18:28:31
++++ b/zlib.h	2026-12-04 18:28:31
+@@ -1213,7 +1213,7 @@
+    state was inconsistent.
+ */
+ 
+-ZEXTERN uLong ZEXPORT zlibCompileFlags(void);
++ZEXTERN uLong ZEXPORT zlibBuildFlags(void);
+ /* Return flags indicating compile-time options.
+ 
+     Type sizes, two bits each, 00 = 16 bits, 01 = 32, 10 = 64, 11 = other:
+@@ -1566,7 +1566,7 @@
+    a non-ANSI C compiler. zlib may have been built without gzprintf() because
+    secure functions were not available and having gzprintf() be insecure was
+    not an option, in which case, gzprintf() returns Z_STREAM_ERROR. All of
+-   these possibilities can be determined using zlibCompileFlags().
++   these possibilities can be determined using zlibBuildFlags().
+ 
+      If a Z_BUF_ERROR is returned, then nothing was written due to a stall on
+    the non-blocking write destination.
+diff -ru a/zlib.map b/zlib.map
+--- a/zlib.map	2026-12-04 18:28:31
++++ b/zlib.map	2026-12-04 18:28:31
+@@ -22,7 +22,7 @@
+ ZLIB_1.2.0.2 {
+     gzclearerr;
+     gzungetc;
+-    zlibCompileFlags;
++    zlibBuildFlags;
+ } ZLIB_1.2.0;
+ 
+ ZLIB_1.2.0.8 {
+diff -ru a/zutil.c b/zutil.c
+--- a/zutil.c	2026-12-04 18:28:31
++++ b/zutil.c	2026-12-04 18:28:31
+@@ -28,7 +28,7 @@
+     return ZLIB_VERSION;
+ }
+ 
+-uLong ZEXPORT zlibCompileFlags(void) {
++uLong ZEXPORT zlibBuildFlags(void) {
+     uLong flags;
+ 
+     flags = 0;

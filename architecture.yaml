@@ -1,0 +1,103 @@
+# Render with: dendryform render architecture.yaml -o architecture.svg
+diagram:
+  title:
+    text: "enewald architecture"
+    accent: "enewald"
+  subtitle: "From a declarative Lua system to packages and bootable generations"
+  theme: dark
+
+layers:
+  - tier:
+      id: inputs
+      label: Project inputs
+      nodes:
+        - id: config
+          kind: component
+          color: blue
+          icon: "◇"
+          title: Lua system configuration
+          description: Modules select packages, flags, replacements and an optional image for the target platform.
+          tech: ["std.system", "machines/enewaldos"]
+        - id: lock
+          kind: component
+          color: blue
+          icon: "◇"
+          title: Locked inputs
+          description: Pins the nixpkgs revision and bootstrap seed, and records the binary cache and its trusted keys.
+          tech: ["enewald.lock"]
+  - connector: {style: line, label: "enewald build"}
+  - tier:
+      id: frontend
+      label: Configuration and evaluation
+      nodes:
+        - id: bridge
+          kind: component
+          color: purple
+          icon: "◈"
+          title: Lua frontend
+          description: Resolves modules and flags. Encodes package references and override operations as a JSON specification.
+          tech: ["src/lua", "src/bridge.rs"]
+        - id: eval
+          kind: component
+          color: purple
+          icon: "◈"
+          title: Nix evaluation
+          description: The Nix bridge applies the specification to nixpkgs. The Snix helper or CppNix instantiates the resulting derivations.
+          tech: ["src/nix/bridge.nix", "eval/"]
+  - connector: {style: line, label: "derivation graph"}
+  - tier:
+      id: planning
+      label: Build planning
+      nodes:
+        - id: executor
+          kind: component
+          color: amber
+          icon: "Δ"
+          title: Rebuild cutoff
+          description: In ABI cutoff mode, the executor pairs customised derivations with upstream twins. When changed inputs pass its equivalence checks, it grafts the twin and rewrites store references. Otherwise it rebuilds and compares the output for downstream decisions.
+          tech: ["src/exec.rs", "src/abi.rs", "src/store.rs"]
+  - connector: {style: line, label: "realise requested store paths"}
+  - tier:
+      id: backends
+      label: Store and build backends
+      nodes:
+        - id: native
+          kind: component
+          color: teal
+          icon: "⬡"
+          title: Native backend
+          description: Reuses valid paths, fetches trusted cache hits and builds missing outputs in a Linux sandbox. An optional daemon serves a shared store.
+          tech: ["src/native"]
+        - id: cppnix
+          kind: infrastructure
+          color: teal
+          icon: "⬡"
+          title: Nix backend
+          description: Delegates realisation to Nix. A registered Linux builder VM can run jobs remotely over SSH.
+          tech: ["src/nix", "src/builder.rs"]
+  - connector: {style: line, label: "realised output closures"}
+  - tier:
+      id: products
+      label: Build products and deployment
+      nodes:
+        - id: packages
+          kind: component
+          color: green
+          icon: "▣"
+          title: Packages and caches
+          description: A result link exposes the selected output. Publishing makes signed closures available to other builds.
+          tech: ["src/cache.rs"]
+        - id: freebsd
+          kind: system
+          color: green
+          icon: "▣"
+          title: enewaldOS
+          description: FreeBSD and OpenRC boot from an ISO or disk image. The installed system can switch or roll back generations using published builds.
+          tech: ["machines/enewaldos", "src/profile.rs"]
+        - id: selfhost
+          kind: system
+          color: green
+          icon: "▣"
+          title: Linux self-host
+          description: A static seed in a Linux VM builds enewald. The resulting binary rebuilds itself from an empty store.
+          tech: ["selfhost.lua"]

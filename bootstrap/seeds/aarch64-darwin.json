@@ -1,0 +1,38 @@
+{
+  "build": "aarch64-darwin",
+  "derivations": 1076,
+  "host": "arm64-apple-darwin",
+  "nixpkgs": {
+    "narHash": "sha256-XK4KceonkwD8LuMAt/vNrz982mXJM5jeHAxMwsUXXAQ=",
+    "path": "/nix/store/rhsxvv1380jmchb5p3a43d24mhlmp2ry-source"
+  },
+  "packages": [
+    "enewald"
+  ],
+  "seeds": [
+    {
+      "drv": "/nix/store/ia6pcq75npibfnlfrjw4z10rnpahiwpa-rust-1.98.1-aarch64-apple-darwin.tar.gz.drv",
+      "hash": "sha256-z8Fx2BINQBsQoQKMUmRt2OAOPmaFL5SQYc4IeEX1Wv0=",
+      "kind": "rust",
+      "mode": "flat",
+      "name": "rust-1.98.1-aarch64-apple-darwin.tar.gz",
+      "url": "https://static.rust-lang.org/dist/rust-1.98.1-aarch64-apple-darwin.tar.gz"
+    },
+    {
+      "drv": "/nix/store/26q4hp11s3rbgj9xnk1xhv7b56xzlhan-bootstrap-tools.tar.xz.drv",
+      "hash": "sha256-i+KwTIY6P3dKfNmE42BWC9+qUomoDxazO50uvrzNlpE=",
+      "kind": "stdenv",
+      "mode": "flat",
+      "name": "bootstrap-tools.tar.xz",
+      "url": "http://tarballs.nixos.org/stdenv/aarch64-apple-darwin/d8657587c0c1ce2191b4b489299c386b5b7148c6/bootstrap-tools.tar.xz"
+    },
+    {
+      "drv": "/nix/store/9h2zrgk01w9ycn5q67i99z850lsfnjjx-unpack.drv",
+      "hash": "sha256-mzql+dmvqtn663HvzWZORA8f9d9RPShwPJNIk9VGEvU=",
+      "kind": "stdenv",
+      "mode": "nar",
+      "name": "unpack",
+      "url": "http://tarballs.nixos.org/stdenv/aarch64-apple-darwin/d8657587c0c1ce2191b4b489299c386b5b7148c6/unpack.nar.xz"
+    }
+  ]
+}
