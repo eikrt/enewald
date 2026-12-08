@@ -2,6 +2,8 @@
 
 <img src="logo.png" alt="enewald logo" width="240">
 
+[Enewald packages](https://github.com/eikrt/enewaldpkgs) · [Enewald CI](https://github.com/eikrt/fate)
+
 enewald is a prototype for building packages and bootable systems from declarative Lua configurations. It combines typed, Gentoo-style USE flags with pinned nixpkgs packages, native Lua recipes, and a Nix-compatible store. **enewaldOS** is the operating system built with it, based on FreeBSD and OpenRC.
 
 - **Configure packages in Lua.** Compose profiles, set typed options, and validate constraints before building. Use packages from nixpkgs or recipes from `enewaldpkgs/by-name` in the same configuration.
