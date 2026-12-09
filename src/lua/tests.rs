@@ -323,6 +323,54 @@ end
 }
 
 #[test]
+fn recipes_read_the_platform_only_once_it_is_known() {
+    let eval_cfg = |cfg: &str| {
+        let recipe = r#"
+return function(platform)
+  return std.package {
+    pname = "tool", version = "1",
+    src = std.fetchurl { url = "https://x", hash = "h" },
+    buildSystem = "make",
+    env = { TARGET_OS = platform.os },
+  }
+end
+"#;
+        let plain = r#"return std.package { pname = "plain", version = "1",
+  src = std.fetchurl { url = "https://y", hash = "h" }, buildSystem = "make" }"#;
+        let rmap: BTreeMap<String, String> = [
+            ("pkgs/by-name/to/tool/package".to_string(), recipe.to_string()),
+            ("pkgs/by-name/pl/plain/package".to_string(), plain.to_string()),
+        ]
+        .into();
+        let args = EvalArgs {
+            platform: [("system".into(), "aarch64-linux".into()), ("cross".into(), "aarch64-freebsd".into())].into(),
+            recipes: Some(RecipeCollection::Ready(Source::Mem(rmap))),
+            ..Default::default()
+        };
+        // config.lua imports m.lua; a static `packages` table is allowed in a module
+        let files: BTreeMap<String, String> = [
+            ("config".to_string(), r#"return std.system { imports = { "m" } }"#.to_string()),
+            ("m".to_string(), cfg.to_string()),
+        ]
+        .into();
+        evaluate_with(Source::Mem(files), "config", Limits { memory_bytes: 64 << 20, instructions: 50_000_000 }, &args)
+    };
+
+    // In a function, the recipe sees the target.
+    let ok = eval_cfg(r#"return std.module { packages = function() return { tool = enewald.tool } end }"#).unwrap();
+    assert_eq!(ok.spec["packages"]["tool"]["recipe"]["env"]["TARGET_OS"], "freebsd");
+
+    // In a module's table, it would run while the file loads: an error that says why.
+    let e = err(eval_cfg(r#"return std.module { packages = { tool = enewald.tool } }"#));
+    assert!(e.contains("enewald.tool: the recipe reads platform.os while a config file is loading"), "{e}");
+    assert!(e.contains("packages = function(flags, platform)"), "{e}");
+
+    // A recipe that doesn't look at the platform is fine either way.
+    let plain = eval_cfg(r#"return std.module { packages = { plain = enewald.plain } }"#).unwrap();
+    assert_eq!(plain.spec["packages"]["plain"]["recipe"]["pname"], "plain");
+}
+
+#[test]
 fn std_package_codeberg_source_and_license_lists() {
     let pkg = |src: &str, license: &str| {
         format!(

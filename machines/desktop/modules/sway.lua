@@ -13,15 +13,20 @@ return std.module {
     vnc_port = std.option{ type = std.types.int, default = 5900, doc = "wayvnc's port" },
   },
 
-  packages = {
-    sway = enewald.sway,                      -- sway, swaymsg, swaybar, swaynag
-    swaybg = enewald.swaybg,
-    foot = enewald.foot,                      -- the default config's $term
-    wmenu = enewald.wmenu,                    -- the default config's $menu (wmenu-run)
-    grim = enewald.grim,                      -- screenshots (Print), also without VNC
-    wayvnc = enewald.wayvnc,
-    sway_session = enewald["enewald-sway-session"],
-  },
+  -- A function, so the recipes are evaluated for the resolved platform
+  -- (aarch64-freebsd); a plain table would call them while this file loads,
+  -- with the host's platform.
+  packages = function()
+    return {
+      sway = enewald.sway,                    -- sway, swaymsg, swaybar, swaynag
+      swaybg = enewald.swaybg,
+      foot = enewald.foot,                    -- the default config's $term
+      wmenu = enewald.wmenu,                  -- the default config's $menu (wmenu-run)
+      grim = enewald.grim,                    -- screenshots (Print), also without VNC
+      wayvnc = enewald.wayvnc,
+      sway_session = enewald["enewald-sway-session"],
+    }
+  end,
 
   image = function(flags)
     if flags.user == "" then return nil end

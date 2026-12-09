@@ -1811,6 +1811,24 @@ local current_platform = freeze({
   os = os_of(H.currentSystem),
 })
 local ROOTS
+-- False while config files load (the entry and its imports): the platform
+-- comes from them, so recipes can't see it yet (see unresolved_platform).
+local platform_resolved = false
+
+-- What a recipe gets as `platform` before the platform is resolved: a
+-- `packages = { x = enewald.x }` table runs recipes while its file loads,
+-- which used to hand them the host's platform without a word.
+local function unresolved_platform(src, name)
+  return setmetatable({}, {
+    __index = function(_, k)
+      error(src .. "." .. name .. ": the recipe reads platform." .. tostring(k) ..
+        " while a config file is loading, before the platform is known; refer to recipes" ..
+        " inside a function, e.g. packages = function(flags, platform) return { ... } end", 2)
+    end,
+    __newindex = function() error("platform is immutable", 2) end,
+    __metatable = false,
+  })
+end
 
 local function build_platform_of(p)
   if p.cross == nil then return p end
@@ -1833,6 +1851,7 @@ end
 
 local function evaluate(sys, entry, overrides, platform_override)
   if not is_system[sys] then fail(entry .. ": the config must return std.system{...}") end
+  platform_resolved = false
   local mods = collect_modules(sys, entry)
   for _, M in ipairs(mods) do
     if M.name ~= entry and (M.def.purity ~= nil or M.def.reproducibility ~= nil) then
@@ -1887,6 +1906,7 @@ local function evaluate(sys, entry, overrides, platform_override)
   platform.os = os_of(platform.target)
   platform = freeze(platform)
   current_platform = platform
+  platform_resolved = true
 
   -- Per module, imports first: its profiles, then its own `flags`. So the
   -- entry's layers come last, as for a config without imports, and a module
@@ -2234,7 +2254,7 @@ local function recipe_root(src, realise)
       if type(name) ~= "string" or not name:match("^[%w_][%w_%-%.]*$") then
         error(src .. ": recipe names are strings of [A-Za-z0-9_-.], got " .. safe_tostring(name), 2)
       end
-      local ref, where = H.recipe(src, name, current_platform)
+      local ref, where = H.recipe(src, name, platform_resolved and current_platform or unresolved_platform(src, name))
       local key = type(ref) == "userdata" and H.refkey(ref)
       if not (key and key:sub(1, 4) == "pkg:" and key:find('"recipe":', 1, true)) then
         error(src .. "." .. name .. ": " .. (where or name) .. " must return std.package{...}", 2)
