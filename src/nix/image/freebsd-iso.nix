@@ -537,6 +537,16 @@ let
       make -C $BSDSRCDIR/stand/fdt $makeFlags
     '';
   }));
+  deploymentInit = pkgs.stdenv.mkDerivation {
+    name = "enewald-freebsd-deployment-init";
+    dontUnpack = true;
+    buildPhase = ''
+      $CC -static -Wall -Wextra -o enewald-boot-init ${./freebsd-stage1.c}
+    '';
+    installPhase = ''
+      install -Dm555 enewald-boot-init "$out/bin/enewald-boot-init"
+    '';
+  };
   # FreeBSD links init statically (NO_SHARED) and nixpkgs marks it broken unless
   # the whole package set is static, but pkgsStatic's rtld-elf fails to link on
   # aarch64 (undefined _DYNAMIC). A dynamic init works here: the kernel mounts
@@ -859,9 +869,9 @@ let
         fi
       ''}
       ${lib.optionalString (init == "openrc") ''
-        openrc sysinit
-        openrc boot
-        openrc default
+        if openrc sysinit && openrc boot && openrc default; then
+          cp /system/generation /system/boot-complete
+        fi
       ''}
       exit 0
     '';
@@ -1693,6 +1703,11 @@ List disks with sysctl kern.disks. To install, run enewald-install <disk> and co
     set -eu
     PATH=/sbin:/bin:/usr/sbin:/usr/bin; export PATH
     sys=@out@
+    R=/
+    [ "''${1:-}" != "--root" ] || R="''${2:?--root needs DIR}"
+    if [ -f "$R/nix/var/enewald/freebsd-deployment.json" ]; then
+      exec enewald boot stage-freebsd "$sys" --root "$R"
+    fi
     if [ "''${1:-}" = "--root" ]; then
       R=''${2:?usage: enewald-activate --root DIR}
       [ -e "$R/enewald-installed" ] || { echo "enewald-activate: $R is not an installed root" >&2; exit 1; }
@@ -1716,9 +1731,15 @@ List disks with sysctl kern.disks. To install, run enewald-install <disk> and co
     for x in $(gens); do [ "$(sysof $x)" = "$sys" ] && n=$x; done
     if [ -z "$n" ]; then
       n=1; for x in $(gens); do n=$((x+1)); done
-      ln -s "$sys" $g/$n
-      mkdir -p /boot/gen-$n
-      cp -L "$sys"/kernel/* /boot/gen-$n/
+    fi
+    if [ ! -s "/boot/gen-$n/kernel" ] || [ ! -e "$g/$n" ]; then
+      tmp=$(mktemp -d "/boot/.gen-$n.new.XXXXXX")
+      trap 'rm -rf "$tmp"' EXIT
+      cp -L "$sys"/kernel/* "$tmp/"
+      sync
+      rm -rf "/boot/gen-$n"
+      mv "$tmp" "/boot/gen-$n"
+      [ -e "$g/$n" ] || ln -s "$sys" "$g/$n"
       echo "enewald: new generation $n"
     fi
     set_default $n
@@ -1771,6 +1792,9 @@ List disks with sysctl kern.disks. To install, run enewald-install <disk> and co
     PATH=/sbin:/bin:/usr/sbin:/usr/bin; export PATH
     ${genLib}
     need_installed
+    if [ -f /nix/var/enewald/freebsd-deployment.json ]; then
+      exec enewald boot rollback "$@"
+    fi
     cur=$(cat /system/generation)
     prev=""; for x in $(gens); do [ "$x" -lt "$cur" ] && prev=$x; done
     [ -n "$prev" ] || { echo "enewald-rollback: generation $cur is the oldest" >&2; exit 1; }
@@ -1786,6 +1810,9 @@ List disks with sysctl kern.disks. To install, run enewald-install <disk> and co
     PATH=/sbin:/bin:/usr/sbin:/usr/bin; export PATH
     ${genLib}
     need_installed
+    if [ -f /nix/var/enewald/freebsd-deployment.json ]; then
+      exec enewald boot list
+    fi
     cur=$(cat /system/generation 2>/dev/null)
     def=$(boot_default)
     for x in $(gens); do
@@ -1815,6 +1842,10 @@ List disks with sysctl kern.disks. To install, run enewald-install <disk> and co
       esac
       shift
     done
+    if [ -f /nix/var/enewald/freebsd-deployment.json ]; then
+      enewald boot gc --keep "$keep" ''${dry:+--dry-run}
+      exec enewald gc ''${dry:+--dry-run}
+    fi
     cl=/nix/var/enewald/closures
     cur=$(cat /system/generation); def=$(boot_default)
     count=0; for x in $(gens); do count=$((count + 1)); done
@@ -2175,10 +2206,12 @@ List disks with sysctl kern.disks. To install, run enewald-install <disk> and co
     ++ map (d: { link = "${d}/passwd"; to = "@out@/bin/enewald-passwd"; }) [ "bin" "usr/bin" ]
     ++ [
       { file = "enewald-stage1"; text = installedStage1; exec = true; subst = true; }
+      { link = "enewald-boot-init"; to = "${deploymentInit}/bin/enewald-boot-init"; }
       { file = "etc/enewald/target"; text = "freebsd\n"; }
       { file = "manifest.json"; text = builtins.toJSON ({
           version = 1;
           backend = "freebsd";
+          rebootDeployment = 1;
           target = hp.config;
           system = "${hp.parsed.cpu.name}-freebsd";
           arch = hp.parsed.cpu.name;

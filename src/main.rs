@@ -524,6 +524,41 @@ enum BootOp {
         #[arg(long)]
         json: bool,
     },
+    /// Prepare a booted installation for reboot-based deployments.
+    Enroll {
+        #[arg(long, default_value = "linux")]
+        target: String,
+        #[arg(long)]
+        esp: Option<PathBuf>,
+        #[arg(long)]
+        disk: Option<PathBuf>,
+        #[arg(long)]
+        esp_part: Option<u32>,
+    },
+    /// Restore the stable Linux EFI entry after booting its rescue UKI.
+    RepairLinux {
+        #[arg(long)]
+        esp: Option<PathBuf>,
+        #[arg(long)]
+        disk: PathBuf,
+        #[arg(long)]
+        esp_part: Option<u32>,
+    },
+    /// Stage a FreeBSD generation for manual selection at the loader prompt.
+    StageFreebsd {
+        system: String,
+        #[arg(long, default_value = "/")]
+        root: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Schedule the previous confirmed generation, or a retained generation.
+    Rollback {
+        #[arg(long)]
+        generation: Option<u32>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Register or update a named UEFI boot entry from a disk's GPT ESP.
     Register {
         /// Target: `freebsd` or `linux`.
@@ -631,6 +666,13 @@ fn boot_cmd(op: BootOp) -> Result<()> {
         BootOp::Confirm { esp, esp_disk, esp_part, json } => {
             boot::confirm_running(esp.as_deref(), esp_disk.as_deref(), esp_part, json)
         }
+        BootOp::Enroll { target, esp, disk, esp_part } => match boot::Target::parse(&target)? {
+            boot::Target::Linux => boot::enroll_linux(esp.as_deref(), disk.as_deref().context("Linux enrollment needs --disk")?, esp_part),
+            boot::Target::FreeBSD => boot::enroll_freebsd(),
+        },
+        BootOp::RepairLinux { esp, disk, esp_part } => boot::repair_linux(esp.as_deref(), &disk, esp_part),
+        BootOp::StageFreebsd { system, root, json } => boot::stage_freebsd(&root, &system, json),
+        BootOp::Rollback { generation, json } => boot::rollback_enrolled(generation, json),
         BootOp::Register { target, disk, generation, label, esp_part, efi_path, json } => boot::register_cmd(
             boot::Target::parse(&target)?,
             &disk,
@@ -641,7 +683,6 @@ fn boot_cmd(op: BootOp) -> Result<()> {
             json,
         ),
         BootOp::Stage { system, root, esp, esp_disk, esp_part, root_partuuid, console, boot_next, confirm_initial, json } => {
-            purity::check_activation(&root, &system, None)?;
             let r = boot::stage_linux_generation(&boot::StageOpts {
                 root: &root,
                 system: &system,
@@ -657,6 +698,7 @@ fn boot_cmd(op: BootOp) -> Result<()> {
                 println!(
                     "{}",
                     json!({
+                        "status": r.status(),
                         "generation": r.generation,
                         "uki": r.uki_path,
                         "sha256": r.uki_sha256,
@@ -666,8 +708,9 @@ fn boot_cmd(op: BootOp) -> Result<()> {
                 );
             } else {
                 println!(
-                    "staged Linux generation {}: {} (sha256 {})",
+                    "Linux generation {} {}: {} (sha256 {})",
                     r.generation,
+                    r.status(),
                     r.uki_path.display(),
                     &r.uki_sha256[..16]
                 );
@@ -1702,6 +1745,9 @@ fn record_system_closure(store: &native::Store, sys: &str, closure: &[String]) -
 }
 
 fn activate_system(store: &native::Store, sys: &str, boot: bool, mounted_root: bool) -> Result<()> {
+    if boot::activate_enrolled(&store.root, sys)? {
+        return Ok(());
+    }
     let act = store.real(sys).join("bin/enewald-activate");
     if !act.exists() {
         bail!("{sys} is not an enewaldOS system (no bin/enewald-activate)");

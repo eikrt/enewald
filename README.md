@@ -55,6 +55,50 @@ Add `reproducibility = "required"` to check exact output hashes in a second buil
 
 An installed machine can require the policy by creating a root-owned `/var/db/enewald/purity-policy.json` with `{"purity":"strict"}`. Add `"reproducibility":"required"` to require the rebuild check for incoming generations. Strict SSH switches also require `"trustedKeys":["name:base64-public-key"]` on the receiver and `ENEWALD_PURITY_SIGNING_KEY` pointing at the builder’s corresponding secret key file. The receiving system verifies the signed evidence and closure bytes before activation. It needs a version of enewald with the strict receiver already installed.
 
+## Reboot-based system rollback
+
+Use an installed image and `enewald` built with the reboot-based boot handoff.
+On Linux, boot the legacy confirmed generation with its matching EFI fallback.
+Then run `enewald boot enroll --disk /dev/<disk>` as root. The command checks
+the running kernel and userspace, the mounted ESP, and the fallback image. The
+fallback stays pinned to the enrollment generation. If the stable EFI entry
+is lost, boot the fallback from the firmware boot picker and run
+`enewald boot repair-linux --disk /dev/<disk>` to restore it.
+
+On FreeBSD, boot the legacy default and run `enewald boot enroll --target
+freebsd`. Reboot, escape to the loader prompt, and run `enewald-trial N`
+using the generation printed by enrollment. After a successful boot, run
+`enewald boot confirm` to complete enrollment. The loader command
+`enewald-rescue` boots the original legacy configuration. FreeBSD trials
+require console access and manual selection at each trial boot.
+
+On an enrolled installation, `enewald switch` stages the candidate without
+changing the running userspace. Linux normally sets a one-time trial through
+`BootNext`. FreeBSD prints the command for its loader prompt. A Linux
+mounted-root deployment without firmware access reports `staged`. From the
+target installation, run `enewald boot next linux --generation N` to schedule
+it. After a successful trial, run `enewald boot confirm` as root. To require
+OpenRC services to be running, list their names in
+`/var/db/enewald/required-services`, separated by whitespace. Confirmation
+fails if any listed service fails its status check or takes longer than 30
+seconds to respond.
+
+Use `enewald-rollback` to trial the previous confirmed generation, or pass
+`--generation N` to select a retained generation that supports the new
+handoff. Run `enewald boot list` to inspect the running, staged, pending,
+confirmed, and rescue generations. Resetting before confirmation returns
+control to the persistent boot selector. On UEFI systems this respects the
+machine's OS order. Home directories, password overrides, application data,
+and shared volumes persist across generations.
+
+The simulated EFI suite covers interrupted staging and promotion, missing
+closures, concurrent pruning, failed health checks, and recovery after EFI
+entry loss. AArch64 QEMU smoke tests with persistent EDK2 variables exercised
+Linux recovery after a failed `BootNext` trial and FreeBSD's manual handoff,
+persistent selector, and rescue command. A separate FreeBSD `nextboot.conf`
+prototype returned to the legacy default after an init failure. Power-loss
+verification and testing on physical UEFI hardware remain release gates.
+
 ## Boot a native Linux initramfs
 
 The [native initramfs configuration](examples/native-initramfs/config.lua) selects only the `enewald` repository. Its packages come from the pinned recipe collection. Enewald fetches the pinned BusyBox and Linux kernel seeds from signed caches. When Hello is missing, it verifies the source archive and uses the pinned Autotools toolchain in an offline aarch64 Linux VM. It runs the recipe's tests and packages a static `/bin/hello`. The build uses a compiled Enewald CLI and `qemu-system-aarch64` with 9p support for source builds.

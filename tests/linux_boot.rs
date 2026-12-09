@@ -272,6 +272,190 @@ fn enewald_boot_cli_workflow_and_failure_modes() {
 }
 
 #[test]
+fn reboot_deployment_survives_interrupted_staging_and_promotion() {
+    use std::fs;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::process::Output;
+
+    let base = std::env::temp_dir().join(format!("enewald-deployment-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    let root = base.join("root");
+    let esp = base.join("esp");
+    let efi = base.join("efi");
+    let tools = base.join("bin");
+    let disk = base.join("linux.img");
+    let bsd_disk = base.join("freebsd.img");
+    let root_uuid = "aaaaaaaa-bbbb-4ccc-addd-eeeeeeeeeeee";
+    for path in [&esp, &efi, &tools, &root.join("system"), &root.join("proc/sys/kernel/random"), &root.join("var/db/enewald")] {
+        fs::create_dir_all(path).unwrap();
+    }
+    fs::write(root.join("enewald-installed"), b"").unwrap();
+    write_gpt_disk(&disk, [2; 16]);
+    write_gpt_disk(&bsd_disk, [1; 16]);
+    fs::write(root.join("var/db/enewald/root-partuuid"), root_uuid).unwrap();
+    fs::write(root.join("var/db/enewald/esp-partuuid"), "02020202-0202-0202-0202-020202020202").unwrap();
+    fs::write(tools.join("rc-service"), "#!/bin/sh
+exit 1
+").unwrap();
+    fs::set_permissions(tools.join("rc-service"), fs::Permissions::from_mode(0o755)).unwrap();
+
+    let command = |args: &[&str]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_enewald"));
+        cmd.args(args)
+            .env("ENEWALD_EFIVARS_DIR", &efi)
+            .env("ENEWALD_BOOT_ROOT", &root)
+            .env("ENEWALD_ESP_MOUNT", &esp)
+            .env("ENEWALD_RUNNING_TARGET", "linux")
+            .env("PATH", format!("{}:/usr/bin:/bin", tools.display()));
+        cmd
+    };
+    let get_json = |out: Output| {
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        serde_json::from_slice::<Json>(&out.stdout).unwrap()
+    };
+    let state = || get_json(command(&["boot", "list", "--json"]).output().unwrap());
+    let stage = |system: &str| command(&[
+        "boot", "stage", system, "--root", root.to_str().unwrap(), "--esp", esp.to_str().unwrap(),
+        "--esp-disk", disk.to_str().unwrap(), "--root-partuuid", root_uuid, "--boot-next", "--json",
+    ]);
+    let efi_var = |name: &str| efi.join(format!("{name}-8be4df61-93ca-11d2-aa0d-00e098032b8c"));
+    let boot = |generation: u32, system: &str, boot_id: &str| {
+        let _ = fs::remove_file(root.join("system/current"));
+        symlink(root.join(system.trim_start_matches('/')), root.join("system/current")).unwrap();
+        fs::write(root.join("system/target"), "linux").unwrap();
+        fs::write(root.join("system/generation"), generation.to_string()).unwrap();
+        fs::write(root.join("system/boot-complete"), boot_id).unwrap();
+        fs::write(root.join("proc/sys/kernel/random/boot_id"), boot_id).unwrap();
+        fs::write(root.join("proc/cmdline"), format!("root=PARTUUID={root_uuid} enewald.gen={generation} enewald.system={system} rw")).unwrap();
+    };
+    let consume_trial = || fs::rename(efi_var("BootNext"), efi_var("BootCurrent")).unwrap();
+
+    let a = "/nix/store/11111111111111111111111111111111-linux-system-aarch64";
+    let b = "/nix/store/22222222222222222222222222222222-linux-system-aarch64";
+    let c = "/nix/store/33333333333333333333333333333333-linux-system-aarch64";
+    for system in [a, b, c] {
+        make_fake_linux_system(&root, system, system.as_bytes());
+        let dir = root.join(system.trim_start_matches('/'));
+        fs::create_dir(dir.join("sbin")).unwrap();
+        fs::write(dir.join("sbin/init"), b"init").unwrap();
+        fs::write(dir.join("enewald-stage1"), b"stage1").unwrap();
+        fs::write(dir.join("manifest.json"), b"{\"os\":\"linux\",\"backend\":\"linux\",\"rebootDeployment\":1}").unwrap();
+    }
+    let out = command(&["boot", "register", "freebsd", "--disk", bsd_disk.to_str().unwrap(), "--json"]).output().unwrap();
+    get_json(out);
+    get_json(stage(a).output().unwrap());
+    consume_trial();
+    boot(1, a, "boot-a");
+    get_json(command(&["boot", "confirm", "--json"]).output().unwrap());
+
+    let enrolled = command(&["boot", "enroll", "--disk", disk.to_str().unwrap()]).output().unwrap();
+    assert!(enrolled.status.success(), "{}", String::from_utf8_lossy(&enrolled.stderr));
+    let order = fs::read(efi_var("BootOrder")).unwrap();
+    let rescue = fs::read(esp.join("EFI/BOOT/BOOTAA64.EFI")).unwrap();
+    assert_eq!(state()["default"]["target"], "freebsd");
+
+    let closure = root.join("nix/var/enewald/closures").join(b.rsplit('/').next().unwrap());
+    fs::write(&closure, format!("{b}
+/nix/store/44444444444444444444444444444444-missing
+")).unwrap();
+    assert!(!stage(b).output().unwrap().status.success());
+    fs::write(&closure, format!("{b}
+")).unwrap();
+
+    for point in ["stage-intent", "stage-write", "stage-flush", "stage-file-flushed", "stage-file-renamed", "stage-uki", "stage-link", "stage-record", "trial-intent", "trial-entry", "trial-selector"] {
+        let interrupted = stage(b).env("ENEWALD_DEPLOYMENT_FAIL", point).output().unwrap();
+        assert!(!interrupted.status.success(), "{point}");
+        assert!(String::from_utf8_lossy(&interrupted.stderr).contains(point), "{}", String::from_utf8_lossy(&interrupted.stderr));
+        assert_eq!(state()["deployment"]["confirmed"], 1);
+        assert_eq!(fs::read(efi_var("BootOrder")).unwrap(), order);
+        assert_eq!(fs::read(esp.join("EFI/BOOT/BOOTAA64.EFI")).unwrap(), rescue);
+    }
+    consume_trial();
+    let primary_entry = state()["entries"].as_array().unwrap().iter()
+        .find(|entry| entry["description"] == "enewaldOS Linux").unwrap()["bootNum"].as_str().unwrap().to_owned();
+    let primary_number = u16::from_str_radix(&primary_entry, 16).unwrap();
+    let current = [7, 0, 0, 0].into_iter().chain(primary_number.to_le_bytes()).collect::<Vec<_>>();
+    fs::write(efi_var("BootCurrent"), current).unwrap();
+    boot(1, a, "boot-a-after-failed-trial");
+    assert_eq!(state()["deployment"]["failedTrial"], 2);
+    assert_eq!(state()["deployment"]["confirmed"], 1);
+    get_json(stage(b).output().unwrap());
+
+    let boot_next_tmp = efi.join(".BootNext-8be4df61-93ca-11d2-aa0d-00e098032b8c.new");
+    fs::create_dir(&boot_next_tmp).unwrap();
+    assert!(!stage(b).output().unwrap().status.success());
+    assert_eq!(state()["deployment"]["confirmed"], 1);
+    fs::remove_dir(&boot_next_tmp).unwrap();
+    get_json(stage(b).output().unwrap());
+    let mut prune = command(&["boot", "gc", "--keep", "0", "--root", root.to_str().unwrap(), "--esp", esp.to_str().unwrap(), "--json"]).spawn().unwrap();
+    assert_eq!(get_json(stage(b).output().unwrap())["generation"], 2);
+    assert!(prune.wait().unwrap().success());
+    assert!(esp.join("EFI/enewald/linux-gen-2.efi").is_file());
+
+    let confirm = || command(&["boot", "confirm", "--json"]);
+    // Live userspace activation does not satisfy the kernel identity check.
+    fs::write(root.join("system/generation"), "2").unwrap();
+    assert!(!confirm().output().unwrap().status.success());
+    boot(2, b, "boot-b");
+    // The trial must be consumed by firmware and boot with a fresh boot ID.
+    assert!(!confirm().output().unwrap().status.success());
+    consume_trial();
+    boot(2, b, "boot-a-after-failed-trial");
+    assert!(!confirm().output().unwrap().status.success());
+    boot(2, b, "boot-b");
+    fs::write(root.join("system/boot-complete"), "stale").unwrap();
+    assert!(!confirm().output().unwrap().status.success());
+    boot(2, b, "boot-b");
+    let cmdline_path = root.join("proc/cmdline");
+    let cmdline = fs::read_to_string(&cmdline_path).unwrap();
+    fs::write(&cmdline_path, cmdline.replace(root_uuid, "22222222-3333-4444-5555-666666666666")).unwrap();
+    assert!(!confirm().output().unwrap().status.success());
+    fs::write(&cmdline_path, cmdline).unwrap();
+    let trial_uki = esp.join("EFI/enewald/linux-gen-2.efi");
+    let valid_uki = fs::read(&trial_uki).unwrap();
+    fs::write(&trial_uki, b"damaged UKI").unwrap();
+    assert!(!confirm().output().unwrap().status.success());
+    fs::write(trial_uki, valid_uki).unwrap();
+    let service_file = root.join("var/db/enewald/required-services");
+    fs::write(&service_file, "network
+").unwrap();
+    assert!(!confirm().output().unwrap().status.success());
+    fs::remove_file(service_file).unwrap();
+
+    assert!(!confirm().env("ENEWALD_DEPLOYMENT_FAIL", "confirm-intent").output().unwrap().status.success());
+    assert_eq!(state()["deployment"]["confirmed"], 1);
+    assert!(!confirm().env("ENEWALD_DEPLOYMENT_FAIL", "confirm-selector").output().unwrap().status.success());
+    let recovered = state();
+    assert_eq!(recovered["deployment"]["status"], "recovered");
+    assert_eq!(recovered["deployment"]["confirmed"], 2);
+    assert_eq!(recovered["deployment"]["recovery"], 1);
+    assert_eq!(get_json(confirm().output().unwrap())["status"], "recovered");
+    assert_eq!(fs::read(efi_var("BootOrder")).unwrap(), order);
+
+    let offline = get_json(stage(c).env("ENEWALD_EFI_UNAVAILABLE", "1").output().unwrap());
+    assert_eq!(offline["status"], "staged");
+    assert_eq!(state()["deployment"]["pending"], 3);
+    assert_eq!(get_json(command(&["boot", "rollback", "--json"]).output().unwrap())["generation"], 1);
+    consume_trial();
+    boot(1, a, "boot-a-again");
+    assert_eq!(get_json(confirm().output().unwrap())["recoveryGeneration"], 2);
+    assert_eq!(fs::read(esp.join("EFI/BOOT/BOOTAA64.EFI")).unwrap(), rescue);
+    assert_eq!(fs::read(efi_var("BootOrder")).unwrap(), order);
+
+    // Loss of the stable firmware variable leaves the intact fallback available.
+    let primary = state()["entries"].as_array().unwrap().iter()
+        .find(|entry| entry["description"] == "enewaldOS Linux").unwrap()["bootNum"].as_str().unwrap().to_owned();
+    fs::remove_file(efi_var(&format!("Boot{primary}"))).unwrap();
+    fs::remove_file(efi_var("BootOrder")).unwrap();
+    assert!(state()["deployment"]["selectorError"].is_string());
+    let repaired = command(&["boot", "repair-linux", "--disk", disk.to_str().unwrap()]).output().unwrap();
+    assert!(repaired.status.success(), "{}", String::from_utf8_lossy(&repaired.stderr));
+    assert_eq!(state()["default"]["generation"], 1);
+    assert_eq!(state()["default"]["bootNum"], primary);
+    fs::remove_dir_all(&base).unwrap();
+}
+
+#[test]
 fn enewald_data_cli_export_import_verifies_ownership() {
     let bin = env!("CARGO_BIN_EXE_enewald");
     let base = std::env::temp_dir().join(format!("enewald-data-cli-{}", std::process::id()));

@@ -81,6 +81,9 @@ impl Store {
     /// Every rooted store path; stale indirect roots are dropped.
     pub fn roots(&self) -> Result<BTreeSet<String>> {
         let mut out = BTreeSet::new();
+        if let Some(system) = crate::boot::in_progress_system(&self.root)? {
+            out.insert(system);
+        }
         let mut stack = vec![gcroots(self), self.root.join("nix/var/enewald/generations")];
         while let Some(d) = stack.pop() {
             let Ok(rd) = std::fs::read_dir(&d) else { continue };
@@ -149,6 +152,8 @@ impl Store {
             bail!("the store is in use by another enewald (a build or evaluation); try again later");
         }
         let res = (|| {
+            let _deployment = self.root.join("enewald-installed").is_file()
+                .then(|| crate::boot::BootLock::acquire(&self.root)).transpose()?;
             let live = self.live()?;
             let mut dead = Vec::new();
             let mut freed = 0u64;

@@ -5,6 +5,35 @@
 //! - FreeBSD: `/dev/efi` (`EFIIOC_VAR_GET` / `EFIIOC_VAR_SET` / `EFIIOC_VAR_NEXT`)
 //! - Tests: `ENEWALD_EFIVARS_DIR=<dir>` (efivarfs-compatible files)
 
+mod deployment;
+mod freebsd;
+
+pub use deployment::{enroll_linux, repair_linux};
+pub use freebsd::{enroll as enroll_freebsd, stage as stage_freebsd};
+
+pub fn activate_enrolled(root: &Path, system: &str) -> Result<bool> {
+    if freebsd::load(root)?.is_some() {
+        return stage_freebsd(root, system, false).map(|()| true);
+    }
+    deployment::activate_enrolled(root, system)
+}
+
+pub fn rollback_enrolled(generation: Option<u32>, json_out: bool) -> Result<()> {
+    require_admin("rollback")?;
+    let root = state_root();
+    {
+        let _lock = BootLock::acquire(&root)?;
+        if let Some(mut state) = freebsd::load(&root)? {
+            return state.rollback(&root, generation, json_out);
+        }
+    }
+    deployment::rollback_enrolled(generation, json_out)
+}
+
+pub(crate) fn in_progress_system(root: &Path) -> Result<Option<String>> {
+    Ok(deployment::in_progress_system(root)?.or(freebsd::in_progress_system(root)?))
+}
+
 use crate::{gpt, uki};
 use anyhow::{Context, Result, bail};
 use serde_json::{Map, Value as Json, json};
@@ -72,7 +101,7 @@ pub fn running_target() -> Option<Target> {
     if let Ok(v) = std::env::var("ENEWALD_RUNNING_TARGET") {
         return Target::parse(&v).ok();
     }
-    if let Ok(s) = std::fs::read_to_string("/system/target")
+    if let Ok(s) = std::fs::read_to_string(state_root().join("system/target"))
         && let Ok(t) = Target::parse(s.trim())
     {
         return Some(t);
@@ -88,7 +117,7 @@ pub fn running_generation() -> Option<u32> {
     if let Ok(v) = std::env::var("ENEWALD_RUNNING_GENERATION") {
         return v.trim().parse().ok();
     }
-    std::fs::read_to_string("/system/generation").ok()?.trim().parse().ok()
+    std::fs::read_to_string(state_root().join("system/generation")).ok()?.trim().parse().ok()
 }
 
 fn state_root() -> PathBuf {
@@ -226,6 +255,10 @@ impl EfiStore {
                 let mut payload = Vec::with_capacity(4 + data.len());
                 payload.extend_from_slice(&attr.to_le_bytes());
                 payload.extend_from_slice(data);
+                if dir != Path::new("/sys/firmware/efi/efivars") {
+                    deployment::write_durable(&path, &payload)?;
+                    return Ok(());
+                }
                 let mut f = OpenOptions::new()
                     .write(true)
                     .create(true)
@@ -614,15 +647,16 @@ pub fn decode_load_option(num: u16, bytes: &[u8]) -> Result<LoadOption> {
 
 fn read_u16_var(efi: &EfiStore, name: &str) -> Result<Option<u16>> {
     match efi.get_var(name, &EFI_GLOBAL_GUID)? {
-        Some((_, b)) if b.len() >= 2 => Ok(Some(u16::from_le_bytes([b[0], b[1]]))),
-        Some(_) => Ok(None),
+        Some((_, b)) if b.len() == 2 => Ok(Some(u16::from_le_bytes([b[0], b[1]]))),
+        Some(_) => bail!("malformed EFI variable {name}"),
         None => Ok(None),
     }
 }
 
 fn read_boot_order(efi: &EfiStore) -> Result<Vec<u16>> {
     match efi.get_var("BootOrder", &EFI_GLOBAL_GUID)? {
-        Some((_, b)) => Ok(b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect()),
+        Some((_, b)) if b.len() % 2 == 0 => Ok(b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect()),
+        Some(_) => bail!("malformed EFI variable BootOrder"),
         None => Ok(Vec::new()),
     }
 }
@@ -737,7 +771,7 @@ impl BootState {
         f.write_all((serde_json::to_string_pretty(&doc)? + "\n").as_bytes())?;
         f.sync_all()?;
         std::fs::rename(&tmp, &p)?;
-        Ok(())
+        deployment::flush_dir(p.parent().context("missing boot state directory")?)
     }
 }
 
@@ -819,6 +853,13 @@ pub fn list(json_out: bool) -> Result<()> {
     let running = running_target();
     let running_gen = running_generation();
     let state = BootState::load(&root)?;
+    let managed = deployment::load(&root)?;
+    let freebsd_deployment = freebsd::load(&root)?;
+    let deployment = if let Some(state) = &freebsd_deployment {
+        Some(state.status(&root))
+    } else {
+        managed.as_ref().map(|state| state.status(&root, &efi))
+    };
     let local_gens = local_generations(&root);
 
     let (efi_available, efi_error, boot_order, boot_next, boot_current, options, confirmed) = if efi.is_available() {
@@ -836,8 +877,17 @@ pub fn list(json_out: bool) -> Result<()> {
         (false, why, Vec::new(), None, None, BTreeMap::new(), ConfirmedTrials::default())
     };
 
+    let confirmed_generation = deployment.as_ref().map_or(state.confirmed_generation, |d| {
+        d["confirmed"].as_u64().map(|n| n as u32)
+    });
+    let recovery_generation = deployment.as_ref().map_or(state.recovery_generation, |d| {
+        d["recovery"].as_u64().map(|n| n as u32)
+    });
     let default_entry = boot_order.first().and_then(|n| options.get(n));
     let next_entry = boot_next.and_then(|n| options.get(&n));
+    let firmware_linux = confirmed.linux_generation.and_then(|_| {
+        options.values().find(|entry| entry.is_primary_linux()).and_then(LoadOption::linux_generation)
+    });
 
     if json_out {
         let entries: Vec<Json> = options
@@ -862,9 +912,13 @@ pub fn list(json_out: bool) -> Result<()> {
                     "n": n,
                     "system": sys,
                     "running": running_gen == Some(*n),
-                    "confirmed": state.confirmed_generation == Some(*n),
-                    "recovery": state.recovery_generation == Some(*n),
-                    "uki": st.map(|g| g.uki.as_str()),
+                    "confirmed": confirmed_generation == Some(*n),
+                    "recovery": recovery_generation == Some(*n),
+                    "pending": deployment.as_ref().is_some_and(|d| d["pending"] == *n),
+                    "staged": managed.as_ref().is_some_and(|d| d.generations.contains_key(n))
+                        || freebsd_deployment.as_ref().is_some_and(|d| d.is_staged(*n)),
+                    "rescue": deployment.as_ref().is_some_and(|d| d["rescue"] == *n),
+                    "uki": if managed.as_ref().is_some_and(|d| d.generations.contains_key(n)) { Some(linux_uki_rel(*n)) } else { st.map(|g| g.uki.clone()) },
                 })
             })
             .collect();
@@ -875,6 +929,7 @@ pub fn list(json_out: bool) -> Result<()> {
                     "target": running.map(Target::as_str),
                     "generation": running_gen,
                 },
+                "deployment": deployment,
                 "efiAvailable": efi_available,
                 "efiError": efi_error,
                 "default": default_entry.map(|o| json!({
@@ -892,8 +947,8 @@ pub fn list(json_out: bool) -> Result<()> {
                 "bootCurrent": boot_current.map(|n| format!("{n:04X}")),
                 "bootOrder": boot_order.iter().map(|n| format!("{n:04X}")).collect::<Vec<_>>(),
                 "confirmed": {
-                    "freebsd": confirmed.freebsd,
-                    "linuxGeneration": confirmed.linux_generation.or(state.confirmed_generation),
+                    "freebsd": confirmed.freebsd || (freebsd_deployment.is_some() && confirmed_generation.is_some()),
+                    "linuxGeneration": if managed.is_some() { confirmed_generation } else { firmware_linux.or(confirmed.linux_generation).or(state.confirmed_generation) },
                 },
                 "entries": entries,
                 "localGenerations": local,
@@ -943,6 +998,17 @@ pub fn list(json_out: bool) -> Result<()> {
             println!("  (no enewaldOS firmware entries registered)");
         }
     }
+    if let Some(deployment) = &deployment {
+        if let Some(error) = deployment["selectorError"].as_str() {
+            println!("deployment selector unavailable ({error})");
+        }
+        if let Some(n) = deployment["failedTrial"].as_u64() {
+            println!("recovered after unconfirmed trial of generation {n}");
+        }
+        if let Some(n) = deployment["staging"].as_u64() {
+            println!("staging generation {n} is incomplete");
+        }
+    }
     if !local_gens.is_empty() {
         println!("local generations ({}):", running.map(Target::as_str).unwrap_or("unknown"));
         for (n, sys) in &local_gens {
@@ -950,11 +1016,15 @@ pub fn list(json_out: bool) -> Result<()> {
             if running_gen == Some(*n) {
                 tags.push("running");
             }
-            if state.confirmed_generation == Some(*n) {
+            if confirmed_generation == Some(*n) {
                 tags.push("confirmed");
             }
-            if state.recovery_generation == Some(*n) {
+            if recovery_generation == Some(*n) {
                 tags.push("recovery");
+            }
+            if let Some(deployment) = &deployment {
+                if deployment["pending"] == *n { tags.push("pending"); }
+                if deployment["rescue"] == *n { tags.push("rescue"); }
             }
             let suffix = if tags.is_empty() { String::new() } else { format!("  ({})", tags.join(", ")) };
             println!("  {n:>3}  {sys}{suffix}");
@@ -1023,6 +1093,9 @@ pub fn register_cmd(
             (desc, path)
         }
     };
+    if target == Target::Linux && deployment::load(&root)?.is_some() {
+        bail!("this installation manages its Linux EFI entries through enewald boot stage");
+    }
     let num = register_entry(&efi, &desc, &esp, &path, true)?;
     if json_out {
         println!(
@@ -1048,6 +1121,13 @@ pub fn next_clear(json_out: bool) -> Result<()> {
     let efi = EfiStore::open();
     efi.require_available()?;
     efi.delete_var("BootNext", &EFI_GLOBAL_GUID)?;
+    if read_u16_var(&efi, "BootNext")?.is_some() {
+        bail!("firmware kept BootNext after clearing it");
+    }
+    if let Some(mut deployment) = deployment::load(&root)? {
+        deployment.reconcile(&root, &efi)?;
+        deployment.cancel(&root)?;
+    }
     if json_out {
         println!("{}", json!({ "cleared": true }));
     } else {
@@ -1065,6 +1145,10 @@ pub fn next_target(target: Target, generation: Option<u32>, esp_mount: Option<&P
     let _lock = BootLock::acquire(&root)?;
     let efi = EfiStore::open();
     efi.require_available()?;
+    if target == Target::Linux && let Some(mut deployment) = deployment::load(&root)? {
+        let esp = esp_mount.map(Path::to_path_buf).unwrap_or_else(default_esp_mount);
+        return deployment.schedule_command(&root, &esp, &efi, generation, false, json_out);
+    }
     let options = load_all_options(&efi)?;
 
     let chosen: LoadOption = match target {
@@ -1111,6 +1195,10 @@ pub fn next_target(target: Target, generation: Option<u32>, esp_mount: Option<&P
         }
     };
 
+    if target == Target::FreeBSD && let Some(mut deployment) = deployment::load(&root)? {
+        deployment.reconcile(&root, &efi)?;
+        deployment.cancel(&root)?;
+    }
     efi.set_var("BootNext", &EFI_GLOBAL_GUID, EFI_ATTR_NV_BS_RT, &chosen.num.to_le_bytes())?;
     if json_out {
         println!(
@@ -1142,8 +1230,16 @@ pub fn confirm_running(esp_mount: Option<&Path>, esp_disk: Option<&Path>, esp_pa
     let _lock = BootLock::acquire(&root)?;
     let running = running_target().context("cannot determine running target (freebsd or linux)")?;
     let gen_n = running_generation();
+    if running == Target::FreeBSD && let Some(mut deployment) = freebsd::load(&root)? {
+        return deployment.confirm(&root, json_out);
+    }
     let efi = EfiStore::open();
     efi.require_available()?;
+
+    if running == Target::Linux && let Some(mut deployment) = deployment::load(&root)? {
+        let esp = esp_mount.map(Path::to_path_buf).unwrap_or_else(default_esp_mount);
+        return deployment.confirm(&root, &esp, &efi, json_out);
+    }
 
     let mut trials = ConfirmedTrials::load(&efi);
     match running {
@@ -1285,7 +1381,15 @@ pub fn set_default(target: Target, json_out: bool) -> Result<()> {
     let running = running_target();
     // FreeBSD is allowed if confirmed OR if it's currently running; any target
     // that has never been confirmed by a successful trial boot is refused.
-    let confirmed = trials.is_confirmed(target) || (target == Target::FreeBSD && running == Some(Target::FreeBSD));
+    let managed = deployment::load(&root)?;
+    let managed_linux = if target == Target::Linux && let Some(mut state) = managed {
+        state.reconcile(&root, &efi)?;
+        Some(state.primary)
+    } else {
+        None
+    };
+    let confirmed = managed_linux.is_some() || trials.is_confirmed(target)
+        || (target == Target::FreeBSD && running == Some(Target::FreeBSD));
     if !confirmed {
         bail!(
             "target '{}' has not been confirmed by a successful trial boot yet; boot it first (`enewald boot next {}`) and run `enewald boot confirm`",
@@ -1302,9 +1406,9 @@ pub fn set_default(target: Target, json_out: bool) -> Result<()> {
             .or_else(|| options.values().find(|o| o.target() == Some(Target::FreeBSD)))
             .cloned()
             .context("no enewaldOS FreeBSD UEFI boot entry is registered")?,
-        Target::Linux => options
+        Target::Linux => managed_linux.and_then(|num| options.get(&num)).or_else(|| options
             .values()
-            .find(|o| o.is_primary_linux())
+            .find(|o| o.is_primary_linux()))
             .or_else(|| {
                 trials
                     .linux_generation
@@ -1364,6 +1468,12 @@ pub struct StagedResult {
     pub boot_next_set: bool,
 }
 
+impl StagedResult {
+    pub fn status(&self) -> &str {
+        if self.boot_next_set { "trial-scheduled" } else { "staged" }
+    }
+}
+
 /// Stage a Linux generation safely and atomically:
 /// 1. Acquire `boot.lock`
 /// 2. Verify `manifest.json` target ABI (`backend = linux`, `os = linux`)
@@ -1374,7 +1484,12 @@ pub struct StagedResult {
 /// 7. Register UEFI boot entry (`enewaldOS Linux (gen N)`)
 /// 8. Only after all steps succeed, update `BootNext`
 pub fn stage_linux_generation(opts: &StageOpts<'_>) -> Result<StagedResult> {
+    if !cfg!(test) { require_admin("stage")?; }
     let _lock = BootLock::acquire(opts.root)?;
+    if let Some(mut deployment) = deployment::load(opts.root)? {
+        return deployment.stage(opts);
+    }
+    crate::purity::check_activation(opts.root, opts.system, None)?;
 
     let sys_real = opts.root.join(opts.system.trim_start_matches('/'));
     let manifest_path = sys_real.join("manifest.json");
@@ -1515,10 +1630,6 @@ pub fn stage_linux_generation(opts: &StageOpts<'_>) -> Result<StagedResult> {
             if opts.confirm_initial {
                 register_entry(&efi, LINUX_LABEL, esp, &gen_efi_path, true)?;
             }
-            if opts.set_boot_next {
-                efi.set_var("BootNext", &EFI_GLOBAL_GUID, EFI_ATTR_NV_BS_RT, &num.to_le_bytes())?;
-                boot_next_set = true;
-            }
         }
     }
 
@@ -1535,6 +1646,10 @@ pub fn stage_linux_generation(opts: &StageOpts<'_>) -> Result<StagedResult> {
         state.confirmed_generation = Some(gen_n);
     }
     state.save(opts.root)?;
+    if opts.set_boot_next && let Some(num) = boot_num {
+        efi.set_var("BootNext", &EFI_GLOBAL_GUID, EFI_ATTR_NV_BS_RT, &num.to_le_bytes())?;
+        boot_next_set = true;
+    }
 
     Ok(StagedResult {
         generation: gen_n,
@@ -1583,7 +1698,13 @@ pub fn gc_protected_generations(root: &Path, efi: &EfiStore) -> Result<BTreeSet<
 /// default, pending, and last confirmed recovery generations and their UKIs.
 pub fn gc_linux_generations(root: &Path, esp_mount: &Path, keep_newest: usize, dry_run: bool) -> Result<Vec<u32>> {
     let _lock = BootLock::acquire(root)?;
+    if let Some(mut deployment) = freebsd::load(root)? {
+        return deployment.gc(root, keep_newest, dry_run);
+    }
     let efi = EfiStore::open();
+    if let Some(mut deployment) = deployment::load(root)? {
+        return deployment.gc(root, esp_mount, &efi, keep_newest, dry_run);
+    }
     let protected = gc_protected_generations(root, &efi)?;
     let gens = local_generations(root);
     let mut all_nums: Vec<u32> = gens.keys().copied().collect();

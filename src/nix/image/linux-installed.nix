@@ -287,9 +287,13 @@ let
     done
 
     root_param=""
+    generation=""
+    system=""
     for tok in $(cat /proc/cmdline); do
       case "$tok" in
         root=*) root_param=''${tok#root=} ;;
+        enewald.gen=*) generation=''${tok#enewald.gen=} ;;
+        enewald.system=*) system=''${tok#enewald.system=} ;;
       esac
     done
 
@@ -330,11 +334,22 @@ let
       echo "enewald-initramfs: mounting $rootdev failed" >&2
       exec sh
     }
+    stage1=/enewald-init
+    if [ -n "$generation$system" ]; then
+      case "$generation" in ""|*[!0-9]*) echo "invalid enewald generation" >&2; exec sh ;; esac
+      case "$system" in /nix/store/*) ;; *) echo "invalid enewald system" >&2; exec sh ;; esac
+      linked=$(readlink "/newroot/nix/var/enewald/generations/$generation")
+      if [ "$linked" != "$system" ] || [ ! -x "/newroot$system/enewald-stage1" ]; then
+        echo "enewald-initramfs: generation $generation ($system) is unavailable" >&2
+        exec sh
+      fi
+      stage1="$system/enewald-stage1"
+    fi
     mkdir -p /newroot/proc /newroot/sys /newroot/dev
     mount --move /proc /newroot/proc 2>/dev/null || umount /proc 2>/dev/null || true
     mount --move /sys /newroot/sys 2>/dev/null || umount /sys 2>/dev/null || true
     mount --move /dev /newroot/dev 2>/dev/null || umount /dev 2>/dev/null || true
-    exec ${bbStatic} switch_root /newroot /enewald-init
+    exec ${bbStatic} switch_root /newroot "$stage1"
   '';
 
   initrd = pkgs.makeInitrd {
@@ -633,9 +648,9 @@ let
       echo "enewald: installed Linux system; the root is writable"
       mountpoint -q /run/openrc || mount -t tmpfs tmpfs /run/openrc
       touch /run/openrc/softlevel
-      openrc sysinit
-      openrc boot
-      openrc default
+      if openrc sysinit && openrc boot && openrc default; then
+        cat /proc/sys/kernel/random/boot_id > /system/boot-complete
+      fi
       exit 0
     '';
 
@@ -1029,17 +1044,17 @@ let
     esp_mnt="$root_dir/boot/efi"
     [ "$root_dir" = "/" ] && esp_mnt="/boot/efi"
     root_uuid=""
-    [ -r /run/enewald/root-partuuid ] && root_uuid=$(cat /run/enewald/root-partuuid)
+    [ "$root_dir" != "/" ] || { [ ! -r /run/enewald/root-partuuid ] || root_uuid=$(cat /run/enewald/root-partuuid); }
     if [ -z "$root_uuid" ] && [ -r "$root_dir/var/db/enewald/root-partuuid" ]; then
       root_uuid=$(cat "$root_dir/var/db/enewald/root-partuuid")
     fi
     [ -n "$root_uuid" ] || { echo "enewald-activate: cannot determine Linux root PARTUUID" >&2; exit 1; }
     esp_disk_arg=""
-    if [ -r /run/enewald/esp-disk ]; then
+    if [ "$root_dir" = "/" ] && [ -r /run/enewald/esp-disk ]; then
       esp_disk_arg="--esp-disk $(cat /run/enewald/esp-disk)"
     fi
     esp_part_arg=""
-    if [ -r /run/enewald/esp-partnum ]; then
+    if [ "$root_dir" = "/" ] && [ -r /run/enewald/esp-partnum ]; then
       esp_part_arg="--esp-part $(cat /run/enewald/esp-partnum)"
     fi
     console=$(cat "$sys/etc/enewald/console" 2>/dev/null || echo ttyAMA0)
@@ -1047,9 +1062,11 @@ let
     staged_json=$("$enewald_bin" boot stage "$sys" --root "$root_dir" --esp "$esp_mnt" \
       --root-partuuid "$root_uuid" --console "$console" $esp_disk_arg $esp_part_arg --boot-next --json)
     n=$(printf '%s' "$staged_json" | sed -n 's/.*"generation":\([0-9][0-9]*\).*/\1/p')
-    echo "enewald: staged Linux generation $n ($sys); scheduled via BootNext"
-    if [ -n "$boot_only" ] || [ "$root_dir" != "/" ]; then
-      echo "enewald: reboot to test generation $n, then run 'enewald boot confirm'"
+    case "$staged_json" in
+      *'"bootNextSet":true'*) echo "enewald: generation $n scheduled for one boot";;
+      *) echo "enewald: generation $n staged";;
+    esac
+    if [ -n "$boot_only" ] || [ "$root_dir" != "/" ] || [ -f /nix/var/enewald/deployment.json ]; then
       exit 0
     fi
     # Live userspace activation on the running Linux kernel (kernel changes take effect on reboot).
@@ -1082,6 +1099,9 @@ let
     # enewald-rollback: schedule the previous retained Linux generation via BootNext.
     set -eu
     PATH=/sbin:/bin:/usr/sbin:/usr/bin; export PATH
+    if [ -f /nix/var/enewald/deployment.json ]; then
+      exec enewald boot rollback "$@"
+    fi
     cur=$(cat /system/generation)
     prev=""
     for x in $(ls /nix/var/enewald/generations 2>/dev/null | sort -n); do
@@ -1216,6 +1236,7 @@ let
   systemManifest = builtins.toJSON ({
     version = 1;
     backend = "linux";
+    rebootDeployment = 1;
     target = hp.config;
     system = "${hp.parsed.cpu.name}-linux";
     arch = hp.parsed.cpu.name;
