@@ -17,7 +17,8 @@
 # and `resolvePkg`, which turns a package reference inside `image` (a jail's
 # packages) into a derivation.
 { pkgs, lib, image, packages, enewaldPkgs ? { }, priority ? { }, resolvePkg ? (_: throw "enewald: no package references in this image")
-, resolveLinuxPkg ? (_: _: throw "enewald: image.linux needs the bridge's Linux package set") }:
+, resolveLinuxPkg ? (_: _: throw "enewald: image.linux needs the bridge's Linux package set")
+, grubNix ? null, stage1C ? ./freebsd-stage1.c }:
 let
   hp = pkgs.stdenv.hostPlatform;
   bp = pkgs.buildPackages;
@@ -362,6 +363,14 @@ let
   pamMod = m: "${pam}/lib/${m}";
   efiArch = { aarch64 = "AA64"; x86_64 = "X64"; riscv64 = "RISCV64"; }.${hp.parsed.cpu.name}
     or (throw "enewald: no UEFI boot file name for ${hp.parsed.cpu.name}");
+  # image.bootloader = "grub": GRUB owns the ESP's fallback path and
+  # chainloads the FreeBSD loader from its vendor path (grub.nix). The
+  # system carries GRUB (boot/grub.efi, boot/grub.cfg) so enewald-install
+  # can put it on the disk. The ISO's own El Torito boot is unchanged.
+  grubLoader = (image.bootloader or "uefi") == "grub";
+  grub = if !grubLoader then null
+    else if grubNix == null then throw "enewald: image.bootloader = \"grub\" needs the bridge's grub.nix"
+    else import grubNix { inherit bp lib; cpu = hp.parsed.cpu.name; own = "freebsd"; };
   isoName = "${name}-${hp.parsed.cpu.name}.iso";
 
   # GENERIC already has everything a QEMU virt guest needs (virtio, cd9660,
@@ -541,7 +550,7 @@ let
     name = "enewald-freebsd-deployment-init";
     dontUnpack = true;
     buildPhase = ''
-      $CC -static -Wall -Wextra -o enewald-boot-init ${./freebsd-stage1.c}
+      $CC -static -Wall -Wextra -o enewald-boot-init ${stage1C}
     '';
     installPhase = ''
       install -Dm555 enewald-boot-init "$out/bin/enewald-boot-init"
@@ -555,7 +564,7 @@ let
     makeFlags = (old.makeFlags or [ ]) ++ [ "NO_SHARED=no" ];
     meta = (old.meta or { }) // { broken = false; };
   });
-  openrc = sysPkg "openrc" pkgs.openrc;
+  openrc = sysPkg "openrc" (throw "enewald: image.init = \"openrc\" needs OpenRC: pin a recipe collection with enewald.openrc (enewald lock --recipes) or list `openrc` in packages");
   binPkg = sysPkg "bin" fbsd.bin;
   ifconfigPkg = sysPkg "ifconfig" fbsd.ifconfig;
   loginPkg = sysPkg "login" fbsd.login;
@@ -2164,8 +2173,22 @@ List disks with sysctl kern.disks. To install, run enewald-install <disk> and co
     fi
     step 4 "EFI loader"
     mount_msdosfs ''${dev}p1 /mnt/mnt
-    mkdir -p /mnt/mnt/EFI/BOOT
-    cp /boot/loader.efi /mnt/mnt/EFI/BOOT/BOOT${efiArch}.EFI
+    mkdir -p /mnt/mnt/EFI/BOOT /mnt/mnt/EFI/freebsd
+    # the FreeBSD loader at its vendor path, for GRUB and firmware entries
+    cp /boot/loader.efi /mnt/mnt/EFI/freebsd/loader.efi
+    # image.bootloader = "grub" in the installed system: GRUB at the
+    # fallback path (and at EFI/enewald), else the loader itself
+    gsys=$(readlink /mnt/nix/var/enewald/generations/1 || true)
+    if [ -n "$gsys" ] && [ -L "/mnt$gsys/boot/grub.efi" ]; then
+      gefi=/mnt$(readlink "/mnt$gsys/boot/grub.efi")
+      mkdir -p /mnt/mnt/EFI/enewald
+      cp "$gefi" "/mnt/mnt/EFI/enewald/''${gefi##*/}"
+      cp "/mnt$(readlink "/mnt$gsys/boot/grub.cfg")" /mnt/mnt/EFI/enewald/grub.cfg
+      cp "$gefi" /mnt/mnt/EFI/BOOT/BOOT${efiArch}.EFI
+      echo "enewald-install: GRUB menu at EFI/BOOT/BOOT${efiArch}.EFI"
+    else
+      cp /boot/loader.efi /mnt/mnt/EFI/BOOT/BOOT${efiArch}.EFI
+    fi
     umount /mnt/mnt
     umount /mnt
     [ -z "$swap" ] || swapoff ''${dev}p2 || true
@@ -2208,6 +2231,12 @@ List disks with sysctl kern.disks. To install, run enewald-install <disk> and co
       { file = "enewald-stage1"; text = installedStage1; exec = true; subst = true; }
       { link = "enewald-boot-init"; to = "${deploymentInit}/bin/enewald-boot-init"; }
       { file = "etc/enewald/target"; text = "freebsd\n"; }
+    ]
+    ++ lib.optionals grubLoader [
+      { link = "boot/grub.efi"; to = "${grub}/${grub.file}"; }
+      { link = "boot/grub.cfg"; to = "${grub}/grub.cfg"; }
+    ]
+    ++ [
       { file = "manifest.json"; text = builtins.toJSON ({
           version = 1;
           backend = "freebsd";
@@ -2220,9 +2249,9 @@ List disks with sysctl kern.disks. To install, run enewald-install <disk> and co
           inherit init name hostname;
           bootArtifacts = {
             type = "freebsd-loader";
-            loader = "EFI/BOOT/BOOT${efiArch}.EFI";
+            loader = if grubLoader then "EFI/freebsd/loader.efi" else "EFI/BOOT/BOOT${efiArch}.EFI";
             kernel = "kernel/kernel";
-          };
+          } // lib.optionalAttrs grubLoader { menu = "grub"; fallbackEfi = "EFI/BOOT/BOOT${efiArch}.EFI"; };
         } // lib.optionalAttrs (image ? purityInputs) { purity = image.purityInputs; }) + "\n"; }
       { file = "sbin/poweroff"; text = "#!/bin/sh\nexec /sbin/halt -p \"$@\"\n"; exec = true; }
       { link = "bin/poweroff"; to = "/sbin/poweroff"; }
@@ -2520,8 +2549,17 @@ List disks with sysctl kern.disks. To install, run enewald-install <disk> and co
     # the EFI system partition (reserve room for FreeBSD loader + Linux UKIs)
     truncate -s ${toString espSizeMiB}M esp.img
     mkfs.vfat -n EFISYS esp.img >/dev/null
-    mmd -i esp.img ::/EFI ::/EFI/BOOT
-    mcopy -i esp.img "$efi" ::/EFI/BOOT/BOOT${efiArch}.EFI
+    mmd -i esp.img ::/EFI ::/EFI/BOOT ::/EFI/freebsd
+    mcopy -i esp.img "$efi" ::/EFI/freebsd/loader.efi
+    ${if grubLoader then ''
+      # GRUB's menu owns the fallback path; it chainloads the loader above
+      mmd -i esp.img ::/EFI/enewald
+      mcopy -i esp.img ${grub}/${grub.file} ::/EFI/enewald/${grub.file}
+      mcopy -i esp.img ${grub}/grub.cfg ::/EFI/enewald/grub.cfg
+      mcopy -i esp.img ${grub}/${grub.file} ::/EFI/BOOT/BOOT${efiArch}.EFI
+    '' else ''
+      mcopy -i esp.img "$efi" ::/EFI/BOOT/BOOT${efiArch}.EFI
+    ''}
 
     mkdir -p $out/bin
     mkimg -s gpt -p efi/enewald-efi:=esp.img -p freebsd-ufs/enewald-root:=root.ufs -o $out/${diskName}
@@ -2545,9 +2583,10 @@ ${builtins.toJSON {
   bootArtifacts = {
     type = "freebsd-loader";
     espMiB = espSizeMiB;
-    loader = "EFI/BOOT/BOOT${efiArch}.EFI";
+    loader = "EFI/freebsd/loader.efi";
+    fallbackEfi = "EFI/BOOT/BOOT${efiArch}.EFI";
     bootDir = "/boot/${genName defaultGen}";
-  };
+  } // lib.optionalAttrs grubLoader { menu = "grub"; grub = "EFI/enewald/${grub.file}"; grubCfg = "EFI/enewald/grub.cfg"; };
 }}
 EOF
   '';

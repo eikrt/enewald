@@ -9,7 +9,6 @@ use std::time::{Duration, Instant};
 
 const JOURNAL: &str = "nix/var/enewald/deployment.json";
 const GENERATIONS: &str = "nix/var/enewald/generations";
-const RESCUE: &str = "EFI/BOOT/BOOTAA64.EFI";
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Deployment {
@@ -963,7 +962,7 @@ fn entry_for_path(source: &LoadOption, label: &str, path: &str) -> Result<Vec<u8
 }
 
 fn verify_rescue(esp: &Path, generation: &Generation) -> Result<()> {
-    if sha256_hex(&fs::read(esp.join(RESCUE)).context("reading stable EFI rescue UKI")?)
+    if sha256_hex(&fs::read(esp.join(linux_rescue_rel(esp))).context("reading stable EFI rescue UKI")?)
         != generation.uki_sha256
     {
         bail!("EFI rescue UKI differs from the enrolled rescue generation");

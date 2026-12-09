@@ -237,6 +237,54 @@ function std.fetchFromGitLab(def)
   return src
 end
 
+-- Codeberg (Forgejo) archives: same NAR hash as nixpkgs' fetchFromCodeberg.
+function std.fetchFromCodeberg(def)
+  recipe_fields(def, "std.fetchFromCodeberg", {
+    owner = "string", repo = "string", rev = "string", tag = "string", hash = "string",
+  }, 3)
+  if not def.owner or def.owner == "" then error("std.fetchFromCodeberg.owner is required", 2) end
+  if not def.repo or def.repo == "" then error("std.fetchFromCodeberg.repo is required", 2) end
+  if (def.rev == nil or def.rev == "") == (def.tag == nil or def.tag == "") then
+    error("std.fetchFromCodeberg requires exactly one of 'rev' or 'tag'", 2)
+  end
+  if not def.hash or def.hash == "" then error("std.fetchFromCodeberg.hash is required", 2) end
+  local src = { fetcher = "codeberg", owner = def.owner, repo = def.repo, hash = def.hash }
+  if def.rev and def.rev ~= "" then src.rev = def.rev end
+  if def.tag and def.tag ~= "" then src.tag = def.tag end
+  src = freeze(src)
+  is_fetch_src[src] = true
+  return src
+end
+
+-- meta.license: one SPDX identifier, or a list of them when the package
+-- combines several licenses (all apply). An entry may also be a choice,
+-- "GPL-2.0-or-later OR XFree86-1.0" (any one applies). `LicenseRef-*` names
+-- a license SPDX doesn't list; the bridge knows the reviewed ones
+-- (`extraLicenses`) and treats any other unknown id as unfree.
+local function check_license(v, level)
+  local function id(x) return x:match("^[%w.+-]+$") ~= nil end
+  local function ok(e)
+    if type(e) ~= "string" then return false end
+    local rest = e
+    while true do
+      local a, b = rest:find(" OR ", 1, true)
+      if not a then return id(rest) end
+      if not id(rest:sub(1, a - 1)) then return false end
+      rest = rest:sub(b + 1)
+    end
+  end
+  if ok(v) then return end
+  if type(v) == "table" and #v > 0 then
+    local n = 0
+    for k, e in sorted_pairs(v) do
+      n = n + 1
+      if k ~= n or not ok(e) then n = -1; break end
+    end
+    if n == #v then return end
+  end
+  error("std.package.meta.license must be an SPDX identifier (or a choice, \"A OR B\") or a non-empty list of them", level)
+end
+
 local BUILD_SYSTEMS = { autotools = true, cmake = true, meson = true, make = true, custom = true, freebsd = true }
 
 function std.seed(def)
@@ -273,7 +321,7 @@ function std.package(def)
   if not def.pname or def.pname == "" then error("std.package.pname is required", 2) end
   if not def.version or def.version == "" then error("std.package.version is required", 2) end
   if not is_fetch_src[def.src] or def.src.fetcher == "fetchpatch" then
-    error("std.package.src must come from std.fetchurl, std.fetchFromGitHub, or std.fetchFromGitLab", 2)
+    error("std.package.src must come from std.fetchurl, std.fetchFromGitHub, std.fetchFromGitLab, or std.fetchFromCodeberg", 2)
   end
   if not BUILD_SYSTEMS[def.buildSystem] then
     error("std.package.buildSystem must be one of: autotools, cmake, meson, make, custom, freebsd", 2)
@@ -300,9 +348,11 @@ function std.package(def)
     error('std.package.freebsd requires buildSystem = "freebsd"', 2)
   end
   if def.meta then
+    local license = def.meta.license
     recipe_fields(def.meta, "std.package.meta", {
-      description = "string", homepage = "string", license = "string", mainProgram = "string",
+      description = "string", homepage = "string", license = type(license), mainProgram = "string",
     }, 3)
+    if license ~= nil then check_license(license, 3) end
   end
   if def.env then
     for k, v in sorted_pairs(def.env) do
@@ -660,6 +710,10 @@ end
 -- Bootable image description (plain data; the bridge builds it).
 local IMAGE_FIELDS = {
   backend = { "freebsd", "linux" },
+  -- "uefi": the firmware starts the OS loader (FreeBSD's loader.efi, a Linux
+  -- UKI) directly; "grub": GRUB's menu owns the ESP's fallback path and
+  -- chainloads them (src/nix/image/grub.nix)
+  bootloader = { "uefi", "grub" },
   type = { "iso", "disk", "builder", "selfhost" },
   init = { "openrc" },
   console = { "serial", "efi" },
@@ -2100,6 +2154,9 @@ local function evaluate(sys, entry, overrides, platform_override)
       if H.has_recipe(recipe) then ip[n:gsub("-", "_")] = ROOTS.enewald[recipe] end
     end
     if next(ip) ~= nil then image_pkgs = freeze(ip) end
+  elseif use_enewald and image ~= nil and image.backend == "linux" and H.has_recipe("openrc") then
+    -- the installed Linux backend takes only OpenRC from the collection so far
+    image_pkgs = freeze({ openrc = ROOTS.enewald.openrc })
   end
 
   -- Flags offered to nixpkgs package arguments (when useFlags is on):

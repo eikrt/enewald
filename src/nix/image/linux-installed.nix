@@ -3,13 +3,15 @@
 # Boot chain (AArch64 UEFI, no QEMU -kernel/-initrd options):
 #   UEFI firmware (EDK2 with persistent vars)
 #   -> Unified Kernel Image (EFI/enewald/linux-gen-N.efi; fallback EFI/BOOT/BOOTAA64.EFI)
+#      (image.bootloader = "grub": the fallback is GRUB's menu, grub.nix, and
+#      the confirmed UKI's copy is EFI/enewald/linux-rescue.efi)
 #   -> initramfs loads storage drivers, resolves root by GPT PARTUUID, mounts ext4 rw
 #   -> /enewald-init selects /nix/var/enewald/generations/N from enewald.gen=N on cmdline
 #   -> BusyBox PID 1 (/etc/inittab) -> /etc/rc -> OpenRC (sysinit, boot, default)
 #   -> agetty + PAM login on serial console, dhcpcd, sshd
 #
 # Called from bridge.nix (phase "image") when `image.backend == "linux"`.
-{ pkgs, lib, image, packages, priority ? { } }:
+{ pkgs, lib, image, packages, enewaldPkgs ? { }, priority ? { }, grubNix ? null }:
 let
   hp = pkgs.stdenv.hostPlatform;
   bp = pkgs.buildPackages;
@@ -24,7 +26,9 @@ let
       throw "enewald: image.backend = \"linux\" requires image.type = \"disk\" (got ${toString (image.type or null)})"
     else true;
 
-  sysPkg = n: fallback: packages.${n} or fallback;
+  # The config's own `packages.<name>`, then the locked `enewald.*` recipe
+  # collection (`enewaldPkgs`, only openrc for now), then the fallback.
+  sysPkg = n: fallback: packages.${n} or enewaldPkgs.${n} or fallback;
 
   name = image.name or "enewaldOS";
   hostname = image.hostname or "enewald";
@@ -40,6 +44,13 @@ let
   ssh = image.ssh or false;
   growRoot = image.grow_root or true;
   espSizeMiB = image.esp_size or 640;
+  grubLoader = (image.bootloader or "uefi") == "grub";
+  grub = if !grubLoader then null
+    else if grubNix == null then throw "enewald: image.bootloader = \"grub\" needs the bridge's grub.nix"
+    else import grubNix { inherit bp lib; cpu = hp.parsed.cpu.name; own = "linux"; };
+  # where the confirmed generation's UKI is copied: the fallback path itself,
+  # or (with GRUB there) a vendor path GRUB's menu chainloads
+  rescueEfi = if grubLoader then "EFI/enewald/linux-rescue.efi" else "EFI/BOOT/BOOTAA64.EFI";
   dataMount = image.data_mount or null;
   authorizedKeys = image.authorized_keys or [ ];
 
@@ -359,7 +370,7 @@ let
   };
 
   # --- userspace packages & priorities -----------------------------------------
-  openrc = sysPkg "openrc" pkgs.openrc;
+  openrc = sysPkg "openrc" (throw "enewald: image.init = \"openrc\" needs OpenRC: pin a recipe collection with enewald.openrc (enewald lock --recipes) or list `openrc` in packages");
   bashPkg = sysPkg "bash" pkgs.bash;
   coreutilsPkg = sysPkg "coreutils" pkgs.coreutils;
   utilLinuxBin = pkgs.util-linux.bin;
@@ -1549,7 +1560,12 @@ let
     for u in ukis/linux-gen-*.efi; do
       mcopy -i esp.img "$u" "::/EFI/enewald/$(basename "$u")"
     done
-    mcopy -i esp.img "ukis/linux-gen-${toString defaultN}.efi" ::/EFI/BOOT/BOOTAA64.EFI
+    mcopy -i esp.img "ukis/linux-gen-${toString defaultN}.efi" ::/${rescueEfi}
+    ${lib.optionalString grubLoader ''
+      mcopy -i esp.img ${grub}/${grub.file} ::/EFI/enewald/${grub.file}
+      mcopy -i esp.img ${grub}/grub.cfg ::/EFI/enewald/grub.cfg
+      mcopy -i esp.img ${grub}/${grub.file} ::/EFI/BOOT/BOOTAA64.EFI
+    ''}
 
     # Assemble GPT disk image with deterministic ESP and root PARTUUIDs.
     esp_start=2048
@@ -1610,8 +1626,9 @@ EOF
           rootPartUuid: $rootPartUuid,
           espMiB: $espMiB,
           fallbackEfi: "EFI/BOOT/BOOTAA64.EFI",
+          rescueUki: "${rescueEfi}",
           defaultUki: ("EFI/enewald/linux-gen-" + ($defaultGen | tostring) + ".efi")
-        }
+        } + ${if grubLoader then ''{ menu: "grub", grub: "EFI/enewald/${grub.file}", grubCfg: "EFI/enewald/grub.cfg" }'' else "{}"}
       }' > $out/manifest.json
   '';
 in

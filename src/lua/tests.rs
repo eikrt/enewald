@@ -322,6 +322,45 @@ end
     assert!(e.contains("buildSystem must be one of"), "{e}");
 }
 
+#[test]
+fn std_package_codeberg_source_and_license_lists() {
+    let pkg = |src: &str, license: &str| {
+        format!(
+            r#"return std.system {{ options = {{}}, packages = function()
+                 return {{ x = std.package {{ pname = "x", version = "1", src = {src},
+                   buildSystem = "meson", meta = {{ license = {license} }} }} }} end }}"#
+        )
+    };
+    let gh = r#"std.fetchFromGitHub { owner = "o", repo = "r", tag = "1", hash = "h" }"#;
+
+    let ok = eval(&[(
+        "config",
+        &pkg(r#"std.fetchFromCodeberg { owner = "dnkl", repo = "foot", tag = "1.0", hash = "sha256-x" }"#,
+            r#"{ "MIT", "Unicode-3.0", "LicenseRef-digital-equipment-corporation" }"#),
+    )])
+    .unwrap();
+    let r = &ok.spec["packages"]["x"]["recipe"];
+    assert_eq!(r["src"], json!({ "fetcher": "codeberg", "owner": "dnkl", "repo": "foot", "tag": "1.0", "hash": "sha256-x" }));
+    assert_eq!(r["meta"]["license"], json!(["MIT", "Unicode-3.0", "LicenseRef-digital-equipment-corporation"]));
+
+    // a single id is still a string
+    let one = eval(&[("config", &pkg(gh, r#""ISC""#))]).unwrap();
+    assert_eq!(one.spec["packages"]["x"]["recipe"]["meta"]["license"], "ISC");
+
+    // a choice, alone or in a list
+    let or = eval(&[("config", &pkg(gh, r#"{ "MIT", "GPL-2.0-or-later OR XFree86-1.0" }"#))]).unwrap();
+    assert_eq!(or.spec["packages"]["x"]["recipe"]["meta"]["license"], json!(["MIT", "GPL-2.0-or-later OR XFree86-1.0"]));
+    eval(&[("config", &pkg(gh, r#""GPL-2.0-or-later OR BSD-3-Clause""#))]).unwrap();
+
+    for bad in [r#"{}"#, r#"{ "MIT", 3 }"#, r#""MIT AND ISC""#, r#"{ a = "MIT" }"#, r#""MIT OR""#, r#""MIT or ISC""#] {
+        let e = err(eval(&[("config", &pkg(gh, bad))]));
+        assert!(e.contains("meta.license must be an SPDX identifier"), "{bad}: {e}");
+    }
+
+    let e = err(eval(&[("config", &pkg(r#"std.fetchFromCodeberg { owner = "o", repo = "r", hash = "h" }"#, r#""MIT""#))]));
+    assert!(e.contains("exactly one of 'rev' or 'tag'"), "{e}");
+}
+
 fn err(r: Result<Evaluation>) -> String {
     match r {
         Ok(_) => panic!("expected an error"),
@@ -790,7 +829,7 @@ fn image_is_validated_and_reaches_the_spec() {
     assert!(err(r#"{ type = "builder", kernel = "linux", builder = { ssh_port = 22 } }"#).contains("must be a port number"));
     assert!(err(r#"{ type = "builder", kernel = "linux", builder = { min_free = 20 } }"#).contains("min_free must be below max_free"));
     run(r#"{ type = "builder", kernel = "linux", name = "b", builder = { cores = 2, memory = 4096, ssh_port = 31122, min_free = 8, max_free = 20 } }"#).unwrap();
-    assert!(err(r#"{ type = "iso", bootloader = "grub" }"#).contains("image: unknown field 'bootloader'"));
+    assert!(err(r#"{ type = "iso", boot_menu = "grub" }"#).contains("image: unknown field 'boot_menu'"));
     assert!(err(r#"{ kernel = "freebsd" }"#).contains("image.type is required"));
     assert!(err(r#"function() return { type = "img" } end"#).contains("image.type must be one of: iso"));
     assert!(err(r#"{ type = "iso", network = "static" }"#).contains("image.network must be \"none\", \"dhcp\" or a static setup"));
@@ -1388,4 +1427,23 @@ fn installed_linux_backend_validates_target_and_rejects_freebsd_only_options() {
         r#"{ backend = "freebsd", type = "disk" }"#,
     ))
     .contains("requires a FreeBSD target"));
+
+    // image.bootloader: "uefi" (the default) or "grub", on both backends.
+    let grub = run(
+        r#"{ system = "aarch64-linux" }"#,
+        r#"{ backend = "linux", type = "disk", bootloader = "grub" }"#,
+    )
+    .unwrap();
+    assert_eq!(grub.spec["image"]["bootloader"], json!("grub"));
+    let fbsd = run(
+        r#"{ system = "aarch64-linux", cross = "aarch64-freebsd" }"#,
+        r#"{ backend = "freebsd", type = "disk", bootloader = "grub" }"#,
+    )
+    .unwrap();
+    assert_eq!(fbsd.spec["image"]["bootloader"], json!("grub"));
+    let e = err(run(
+        r#"{ system = "aarch64-linux" }"#,
+        r#"{ backend = "linux", type = "disk", bootloader = "limine" }"#,
+    ));
+    assert!(e.contains("image.bootloader must be one of: uefi, grub"), "{e}");
 }

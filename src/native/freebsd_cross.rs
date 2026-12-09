@@ -474,31 +474,39 @@ fn fetch_verified_file(store: &Store, url: &str, expected_hash: &str) -> Result<
     Ok(dest)
 }
 
-fn realised_gitlab_source(store: &Store, sub: &Substituter, source: &Json) -> Result<String> {
-    let domain = source
-        .get("domain")
-        .and_then(Json::as_str)
-        .unwrap_or("gitlab.com");
-    let owner = file_name(&source["owner"], "GitLab owner")?;
-    let repo = file_name(&source["repo"], "GitLab repository")?;
-    let rev = file_name(source.get("rev").unwrap_or(&source["tag"]), "GitLab revision")?;
-    let url = format!("https://{domain}/{owner}/{repo}/-/archive/{rev}/{repo}-{rev}.tar.gz");
-    let hash = normalize_hash(source["hash"].as_str().context("missing GitLab source hash")?)?;
-    let nix32 = hash.strip_prefix("sha256:").context("invalid GitLab hash")?;
+/// A GitLab or Codeberg archive, checked against the recipe's NAR hash (so
+/// the forge regenerating its tarball doesn't matter).
+fn realised_forge_source(store: &Store, sub: &Substituter, source: &Json) -> Result<String> {
+    let codeberg = source.get("fetcher").and_then(Json::as_str) == Some("codeberg");
+    let forge = if codeberg { "Codeberg" } else { "GitLab" };
+    let owner = file_name(&source["owner"], &format!("{forge} owner"))?;
+    let repo = file_name(&source["repo"], &format!("{forge} repository"))?;
+    let rev = file_name(source.get("rev").unwrap_or(&source["tag"]), &format!("{forge} revision"))?;
+    let url = if codeberg {
+        format!("https://codeberg.org/{owner}/{repo}/archive/{rev}.tar.gz")
+    } else {
+        let domain = source
+            .get("domain")
+            .and_then(Json::as_str)
+            .unwrap_or("gitlab.com");
+        format!("https://{domain}/{owner}/{repo}/-/archive/{rev}/{repo}-{rev}.tar.gz")
+    };
+    let hash = normalize_hash(source["hash"].as_str().with_context(|| format!("missing {forge} source hash"))?)?;
+    let nix32 = hash.strip_prefix("sha256:").with_context(|| format!("invalid {forge} hash"))?;
     let digest: [u8; 32] = crate::lock::nix32_decode(nix32, 32)?
         .try_into()
         .ok()
-        .context("invalid GitLab hash")?;
+        .with_context(|| format!("invalid {forge} hash"))?;
     let path = super::source_path(&digest, "source");
     if !store.is_valid(&path) && sub.substitute(store, &path).is_err() {
-        eprintln!("fetching GitLab source {url}");
+        eprintln!("fetching {forge} source {url}");
         let fetched = store.fetch_tarball(&url, "source")?;
-        ensure!(fetched == path, "GitLab source NAR hash does not match the recipe");
+        ensure!(fetched == path, "{forge} source NAR hash does not match the recipe");
     }
-    let record = store.record(&path)?.context("missing verified GitLab source")?;
+    let record = store.record(&path)?.with_context(|| format!("missing verified {forge} source"))?;
     ensure!(
         normalize_hash(&record.nar_hash)? == hash,
-        "GitLab source NAR hash does not match the recipe"
+        "{forge} source NAR hash does not match the recipe"
     );
     Ok(path)
 }
@@ -1072,8 +1080,8 @@ pub fn build(store: &Store, drv: &Drv, work: &Path) -> Result<BTreeSet<String>> 
         fs::copy(&cached, job.join("source.archive"))?;
         false
     } else {
-        let src_store_path = if source.get("fetcher").and_then(Json::as_str) == Some("gitlab") {
-            realised_gitlab_source(store, &sub, source)?
+        let src_store_path = if matches!(source.get("fetcher").and_then(Json::as_str), Some("gitlab" | "codeberg")) {
+            realised_forge_source(store, &sub, source)?
         } else {
             realised_github_source(store, &sub, source)?
         };

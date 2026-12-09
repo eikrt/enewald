@@ -37,7 +37,6 @@ let
   ourNix = name: builtins.toFile name (ourNixSrc.${name} or (throw "enewald: missing embedded ${name}"));
   # Enewald packages and the FreeBSD bootstrap scope used by the cross stdenv.
   enewaldOverlay = final: prev: {
-    openrc = final.callPackage (ourNix "openrc.nix") { };
     enewald = final.callPackage (ourNix "enewald.nix") { };
 
     # Per-arch fixes for nixpkgs' FreeBSD packages, applied only on that host
@@ -105,7 +104,7 @@ let
       else freebsd.overrideScope (_: p: fixes p);
   };
   # attributes the overlay adds (not compared against plain nixpkgs)
-  enewaldAdds = [ "openrc" "enewald" ];
+  enewaldAdds = [ "enewald" ];
   np = if nixpkgsPath == "" then <nixpkgs> else nixpkgsPath;
   platform = s.platform or { };
   # `cross` is a lib.systems.examples name (s390x, riscv64, m68k, ...) or a triple.
@@ -255,6 +254,7 @@ let
             else [ ];
           mkSrc = src:
             if (src.fetcher or null) == "gitlab" then pkgs.fetchFromGitLab (builtins.removeAttrs src [ "fetcher" ])
+            else if (src.fetcher or null) == "codeberg" then pkgs.fetchFromCodeberg (builtins.removeAttrs src [ "fetcher" ])
             else if src ? owner then pkgs.fetchFromGitHub src
             else pkgs.fetchurl src;
           mkPatch = p:
@@ -303,7 +303,40 @@ let
           buildInputs = map resolve (r.buildInputs or [ ]);
           nativeBuildInputs = bsNativeInputs ++ map (dep: mkPkgIn pkgs.buildPackages dep.__pkg) (r.nativeBuildInputs or [ ]);
           meta = meta // lib.optionalAttrs (meta ? license) {
-            license = lib.getLicenseFromSpdxId meta.license;
+            # one SPDX id or a list (all apply); an entry "A OR B" is a choice
+            # (free if any option is). Ids nixpkgs' table lacks are looked up
+            # in `extraLicenses` (reviewed by hand); anything else unknown gets
+            # nixpkgs' warning and counts as unfree.
+            license =
+              let
+                extraLicenses = {
+                  # hwdata's data (GPL-2.0-or-later OR XFree86-1.0), whose pnp.ids
+                  # wlroots and libdisplay-info compile in
+                  "XFree86-1.0" = {
+                    shortName = "xfree86"; spdxId = "XFree86-1.0"; fullName = "XFree86 License 1.0";
+                    url = "https://spdx.org/licenses/XFree86-1.0.html"; free = true; deprecated = false;
+                  };
+                  # libxkbcommon's src/atom.c: an HPND-style notice (use, copy,
+                  # modify, distribute; keep the notice; no endorsement)
+                  "LicenseRef-digital-equipment-corporation" = {
+                    shortName = "dec"; fullName = "Digital Equipment Corporation permission notice";
+                    url = "https://github.com/xkbcommon/libxkbcommon/blob/master/LICENSE"; free = true; deprecated = false;
+                  };
+                };
+                single = id: extraLicenses.${id} or (lib.getLicenseFromSpdxId id);
+                one = expr:
+                  let options = lib.splitString " OR " expr; ls = map single options; in
+                  if builtins.length options == 1 then single expr
+                  else {
+                    shortName = lib.concatMapStringsSep " OR " (l: l.shortName or l.spdxId or "?") ls;
+                    spdxId = expr;
+                    fullName = lib.concatMapStringsSep " or " (l: l.fullName or l.spdxId or "?") ls;
+                    free = lib.any (l: l.free or false) ls;
+                    redistributable = lib.any (l: l.redistributable or l.free or false) ls;
+                    deprecated = false;
+                  };
+              in
+              if builtins.isList meta.license then map one meta.license else one meta.license;
           };
         }
         // lib.optionalAttrs (r ? patches) { patches = map mkPatch r.patches; }
@@ -474,17 +507,20 @@ else if phase == "image" then
           else if img.enewald == "locked" then { outPath = builtins.storePath (img.enewaldPath or (throw "enewald: image.enewald = \"locked\" but no binary was resolved")); }
           else graft (mkPkgIn pkgs img.enewald.__pkg);
       };
+    grubNix = ourNix "grub.nix";
     result = if installedLinux then import (ourNix "linux-installed.nix") {
-      inherit pkgs lib;
+      inherit pkgs lib grubNix;
       image = img;
       priority = s.priority or { };
       packages = imagePackages;
+      enewaldPkgs = lib.mapAttrs (_: r: graft (mkPkgIn pkgs r)) (s.imagePkgs or { });
     } else if linux then import linuxBuilder {
       inherit pkgs lib enewaldOverlay;
       image = img;
       resolveGuestPkg = guestPkgs: r: mkPkgIn guestPkgs r;
     } else import (ourNix "freebsd-iso.nix") {
-      inherit pkgs lib;
+      inherit pkgs lib grubNix;
+      stage1C = ourNix "freebsd-stage1.c";
       image = img;
       priority = s.priority or { };
       enewaldPkgs = lib.mapAttrs (_: r: graft (mkPkgIn pkgs r)) (s.imagePkgs or { });

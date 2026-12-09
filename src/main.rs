@@ -561,7 +561,8 @@ enum BootOp {
     },
     /// Register or update a named UEFI boot entry from a disk's GPT ESP.
     Register {
-        /// Target: `freebsd` or `linux`.
+        /// Target: `freebsd`, `linux`, or `grub` (the GRUB menu of an image
+        /// built with `image.bootloader = "grub"`).
         target: String,
         /// Block device or raw GPT disk image containing the ESP.
         #[arg(long)]
@@ -673,6 +674,11 @@ fn boot_cmd(op: BootOp) -> Result<()> {
         BootOp::RepairLinux { esp, disk, esp_part } => boot::repair_linux(esp.as_deref(), &disk, esp_part),
         BootOp::StageFreebsd { system, root, json } => boot::stage_freebsd(&root, &system, json),
         BootOp::Rollback { generation, json } => boot::rollback_enrolled(generation, json),
+        BootOp::Register { target, disk, generation: None, label, esp_part, efi_path, json }
+            if target.eq_ignore_ascii_case("grub") =>
+        {
+            boot::register_menu(&disk, label.as_deref(), esp_part, efi_path.as_deref(), json)
+        }
         BootOp::Register { target, disk, generation, label, esp_part, efi_path, json } => boot::register_cmd(
             boot::Target::parse(&target)?,
             &disk,

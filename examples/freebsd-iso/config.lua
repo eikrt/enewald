@@ -70,7 +70,7 @@ return std.system {
       sysctl = nixpkgs.freebsd.sysctl,
       ifconfig = nixpkgs.freebsd.ifconfig,
       syslogd = nixpkgs.freebsd.syslogd,
-      openrc = nixpkgs.openrc,
+      openrc = enewald.openrc,
       -- straight from nixpkgs, cross-compiled to aarch64 FreeBSD
       coreutils = nixpkgs.coreutils,
       vim = nixpkgs.vim,

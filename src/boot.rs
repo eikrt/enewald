@@ -74,6 +74,31 @@ pub fn linux_uki_efi_path(gen_n: u32) -> String {
     format!("\\EFI\\enewald\\linux-gen-{gen_n}.efi")
 }
 
+/// GRUB's menu (`image.bootloader = "grub"`, src/nix/image/grub.nix). When an
+/// ESP has it, GRUB owns the fallback path `EFI/BOOT/BOOT<ARCH>.EFI`.
+pub const GRUB_CFG_REL: &str = "EFI/enewald/grub.cfg";
+pub const GRUB_LABEL: &str = "enewaldOS (GRUB menu)";
+const LINUX_FALLBACK_REL: &str = "EFI/BOOT/BOOTAA64.EFI";
+const LINUX_RESCUE_GRUB_REL: &str = "EFI/enewald/linux-rescue.efi";
+
+/// Where this ESP keeps the confirmed Linux generation's UKI copy (the
+/// rescue boot): the fallback path, or, when GRUB owns that, the vendor
+/// path GRUB's "enewaldOS Linux" entry chainloads.
+pub fn linux_rescue_rel(esp: &Path) -> &'static str {
+    if esp.join(GRUB_CFG_REL).is_file() { LINUX_RESCUE_GRUB_REL } else { LINUX_FALLBACK_REL }
+}
+
+/// GRUB's image name for the CPU enewald runs on (grub.nix: `arch.file`).
+pub fn grub_efi_path() -> &'static str {
+    if cfg!(target_arch = "x86_64") {
+        "\\EFI\\enewald\\grubx64.efi"
+    } else if cfg!(target_arch = "riscv64") {
+        "\\EFI\\enewald\\grubriscv64.efi"
+    } else {
+        "\\EFI\\enewald\\grubaa64.efi"
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
     FreeBSD,
@@ -1114,6 +1139,49 @@ pub fn register_cmd(
     Ok(())
 }
 
+/// `enewald boot register grub`: a firmware entry for GRUB's menu at its
+/// vendor path (it also owns the fallback path, which needs no entry). It's
+/// not a target: BootNext/BootOrder for FreeBSD and Linux keep pointing at
+/// their own loaders, so trials and defaults don't depend on the menu.
+pub fn register_menu(
+    disk: &Path,
+    label: Option<&str>,
+    esp_part: Option<u32>,
+    efi_path: Option<&str>,
+    json_out: bool,
+) -> Result<()> {
+    require_admin("register")?;
+    let root = state_root();
+    let _lock = BootLock::acquire(&root)?;
+    let efi = EfiStore::open();
+    efi.require_available()?;
+    let esp = gpt::find_esp(disk, esp_part)?;
+    let desc = label.unwrap_or(GRUB_LABEL);
+    let path = efi_path.unwrap_or(grub_efi_path());
+    let lower = desc.to_ascii_lowercase();
+    anyhow::ensure!(
+        !lower.contains("linux") && !lower.contains("freebsd"),
+        "the GRUB entry's label must not name linux or freebsd: enewald would take it for that target's entry"
+    );
+    // appended to BootOrder (so firmware pickers list it); the default stays
+    let num = register_entry(&efi, desc, &esp, path, true)?;
+    if json_out {
+        println!(
+            "{}",
+            json!({
+                "bootNum": format!("{num:04X}"),
+                "description": desc,
+                "target": "grub",
+                "efiPath": path,
+                "espPartUuid": esp.partuuid(),
+            })
+        );
+    } else {
+        println!("registered Boot{num:04X}: {desc} ({path} on ESP {})", esp.partuuid());
+    }
+    Ok(())
+}
+
 pub fn next_clear(json_out: bool) -> Result<()> {
     require_admin("next --clear")?;
     let root = state_root();
@@ -1281,15 +1349,20 @@ pub fn confirm_running(esp_mount: Option<&Path>, esp_disk: Option<&Path>, esp_pa
                 if !uki_path.is_file() {
                     bail!("cannot confirm Linux generation {gen_n}: UKI {} is missing from ESP", uki_path.display());
                 }
-                // Update fallback EFI/BOOT/BOOTAA64.EFI atomically if it differs so standalone disk boot matches the confirmed generation.
-                let fallback_dir = esp_dir.join("EFI/BOOT");
+                // Update the rescue copy (the fallback EFI/BOOT/BOOTAA64.EFI, or
+                // EFI/enewald/linux-rescue.efi under GRUB) atomically if it differs,
+                // so standalone disk boot matches the confirmed generation.
+                let fallback = esp_dir.join(linux_rescue_rel(&esp_dir));
+                let fallback_dir = fallback.parent().context("rescue path has no directory")?.to_path_buf();
                 std::fs::create_dir_all(&fallback_dir)?;
-                let fallback = fallback_dir.join("BOOTAA64.EFI");
                 let bytes = std::fs::read(&uki_path)?;
                 let src_hash = sha256_hex(&bytes);
                 let already_same = std::fs::read(&fallback).ok().map(|b| sha256_hex(&b)) == Some(src_hash);
                 if !already_same {
-                    let fallback_tmp = fallback_dir.join(".BOOTAA64.EFI.tmp");
+                    let fallback_tmp = fallback_dir.join(format!(
+                        ".{}.tmp",
+                        fallback.file_name().and_then(|n| n.to_str()).unwrap_or("rescue.efi")
+                    ));
                     let write_res = (|| -> Result<()> {
                         let mut f = File::create(&fallback_tmp)?;
                         f.write_all(&bytes)?;

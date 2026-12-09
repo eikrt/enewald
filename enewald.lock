@@ -17,8 +17,8 @@
     "url": "https://github.com/NixOS/nixpkgs/archive/6510408d147d8c5e6d76043e899e9251756f6a75.tar.gz"
   },
   "recipes": {
-    "narHash": "sha256-Hfl9A4usKwYGnChwu7m/qtOPWRkQu/Ljtv9dfVyYA20=",
-    "path": "/nix/store/rqnv2278vxy0s47ldbkrxjyqfnv0v5xq-source"
+    "narHash": "sha256-a+cG6tZ3GBGPP0uETcbm4FfIk/kSHwq/RMCbkV74D1I=",
+    "path": "/nix/store/5nhm1k96qd2y025bbw038i2l4hdjb6lh-source"
   },
   "seeds": {
     "aarch64-freebsd": {

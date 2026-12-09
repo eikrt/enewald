@@ -27,7 +27,7 @@ return std.module {
       }
     end
     return {
-      openrc = nixpkgs.openrc,
+      openrc = enewald.openrc,
       coreutils = nixpkgs.coreutils,
       less = nixpkgs.less,
       vim = nixpkgs.vim,

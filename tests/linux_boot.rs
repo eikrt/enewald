@@ -533,3 +533,77 @@ fn enewald_data_cli_export_import_verifies_ownership() {
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// `image.bootloader = "grub"`: GRUB owns EFI/BOOT/BOOTAA64.EFI, so confirming
+/// a Linux generation refreshes the rescue copy at EFI/enewald/linux-rescue.efi
+/// (what GRUB's "enewaldOS Linux" chainloads) and leaves GRUB alone. The GRUB
+/// entry is registered after the targets and doesn't become a target or the
+/// default.
+#[test]
+fn grub_menu_keeps_the_fallback_path_and_gets_the_rescue_copy() {
+    let bin = env!("CARGO_BIN_EXE_enewald");
+    let base = std::env::temp_dir().join(format!("enewald-boot-grub-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let root = base.join("root");
+    let esp = base.join("esp");
+    let efivars = base.join("efivars");
+    let fbsd_disk = base.join("freebsd.img");
+    let linux_disk = base.join("linux.img");
+    for d in [&root, &efivars, &esp.join("EFI/BOOT"), &esp.join("EFI/enewald")] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::write(esp.join("EFI/BOOT/BOOTAA64.EFI"), b"GRUB IMAGE").unwrap();
+    std::fs::write(esp.join("EFI/enewald/grubaa64.efi"), b"GRUB IMAGE").unwrap();
+    std::fs::write(esp.join("EFI/enewald/grub.cfg"), b"set default=0\n").unwrap();
+    write_gpt_disk(&fbsd_disk, [1; 16]);
+    write_gpt_disk(&linux_disk, [2; 16]);
+    let run = |args: &[&str], target: &str, gen_n: &str| {
+        Command::new(bin)
+            .args(args)
+            .env("ENEWALD_EFIVARS_DIR", &efivars)
+            .env("ENEWALD_BOOT_ROOT", &root)
+            .env("ENEWALD_ESP_MOUNT", &esp)
+            .env("ENEWALD_RUNNING_TARGET", target)
+            .env("ENEWALD_RUNNING_GENERATION", gen_n)
+            .output()
+            .expect("run enewald boot")
+    };
+    let ok = |out: std::process::Output| {
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        out
+    };
+
+    ok(run(&["boot", "register", "freebsd", "--disk", fbsd_disk.to_str().unwrap()], "freebsd", "1"));
+    let sys1 = "/nix/store/11111111111111111111111111111111-enewaldOS-linux-system-aarch64";
+    make_fake_linux_system(&root, sys1, b"LINUX_KERNEL_GEN1");
+    ok(run(
+        &[
+            "boot", "stage", sys1, "--root", root.to_str().unwrap(), "--esp", esp.to_str().unwrap(),
+            "--esp-disk", linux_disk.to_str().unwrap(), "--root-partuuid",
+            "aaaaaaaa-bbbb-4ccc-addd-eeeeeeeeeeee", "--boot-next",
+        ],
+        "freebsd",
+        "1",
+    ));
+    ok(run(
+        &["boot", "confirm", "--esp", esp.to_str().unwrap(), "--esp-disk", linux_disk.to_str().unwrap()],
+        "linux",
+        "1",
+    ));
+    assert_eq!(std::fs::read(esp.join("EFI/BOOT/BOOTAA64.EFI")).unwrap(), b"GRUB IMAGE");
+    assert_eq!(
+        std::fs::read(esp.join("EFI/enewald/linux-rescue.efi")).unwrap(),
+        std::fs::read(esp.join("EFI/enewald/linux-gen-1.efi")).unwrap()
+    );
+
+    let out = ok(run(&["boot", "register", "grub", "--disk", linux_disk.to_str().unwrap(), "--json"], "linux", "1"));
+    let reg: Json = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(reg["target"], "grub");
+    assert!(reg["efiPath"].as_str().unwrap().starts_with("\\EFI\\enewald\\grub"), "{reg}");
+    let out = run(&["boot", "register", "grub", "--disk", linux_disk.to_str().unwrap(), "--label", "Linux menu"], "linux", "1");
+    assert!(!out.status.success(), "a label naming a target is refused");
+
+    let list: Json = serde_json::from_slice(&ok(run(&["boot", "list", "--json"], "linux", "1")).stdout).unwrap();
+    assert_eq!(list["default"]["target"], "freebsd", "{list}");
+    let _ = std::fs::remove_dir_all(&base);
+}

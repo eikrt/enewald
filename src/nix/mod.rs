@@ -278,12 +278,15 @@ fn run_bridge_uncached(spec: &Json, phase: &str, nixpkgs: &Path) -> Result<serde
 /// Our own Nix files (packages, image builders), embedded in the binary and
 /// passed to bridge.nix as one JSON map: name -> source.
 const ENEWALD_NIX: &[(&str, &str)] = &[
-    ("openrc.nix", include_str!("pkgs/openrc.nix")),
     ("enewald.nix", include_str!("pkgs/enewald.nix")),
     ("freebsd-iso.nix", include_str!("image/freebsd-iso.nix")),
     ("linux-installed.nix", include_str!("image/linux-installed.nix")),
     ("linux-builder.nix", include_str!("image/linux-builder.nix")),
     ("selfhost.nix", include_str!("image/selfhost.nix")),
+    ("grub.nix", include_str!("image/grub.nix")),
+    // not Nix, but freebsd-iso.nix compiles it (a relative path wouldn't
+    // resolve once the file is materialized with builtins.toFile)
+    ("freebsd-stage1.c", include_str!("image/freebsd-stage1.c")),
 ];
 
 fn enewald_nix() -> String {
