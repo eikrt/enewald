@@ -512,6 +512,7 @@ local SYSTEM_FIELDS = {
   options = true, profiles = true, flags = true, constraints = true, packages = true, nixpkgs = true,
   replace = true, useFlags = true, platform = true, smokeIgnore = true, image = true, packageFlags = true,
   baseFlags = true, imports = true, priority = true, repositories = true,
+  purity = true, reproducibility = true,
 }
 
 ---------------------------------------------------------------------------
@@ -1521,6 +1522,12 @@ end
 --- system can itself be imported as a module.
 function std.system(def)
   check_def(def, "std.system", 2)
+  if def.purity ~= nil and def.purity ~= "strict" then
+    error("std.system: purity must be 'strict'", 2)
+  end
+  if def.reproducibility ~= nil and def.reproducibility ~= "required" then
+    error("std.system: reproducibility must be 'required'", 2)
+  end
   if def.imports == nil then
     if type(def.options) ~= "table" then error("std.system: 'options' must be a table of std.option{...}", 2) end
     if type(def.packages) ~= "function" then error("std.system: 'packages' must be a function(flags) -> table", 2) end
@@ -1538,6 +1545,9 @@ end
 --- other tables are merged (std.mkDefault / std.mkForce decide conflicts).
 function std.module(def)
   check_def(def, "std.module", 2)
+  if def.purity ~= nil or def.reproducibility ~= nil then
+    error("purity and reproducibility belong on the entry std.system", 2)
+  end
   local m = freeze(def)
   is_module[m] = true
   return m
@@ -1770,6 +1780,11 @@ end
 local function evaluate(sys, entry, overrides, platform_override)
   if not is_system[sys] then fail(entry .. ": the config must return std.system{...}") end
   local mods = collect_modules(sys, entry)
+  for _, M in ipairs(mods) do
+    if M.name ~= entry and (M.def.purity ~= nil or M.def.reproducibility ~= nil) then
+      fail(M.name .. ": purity and reproducibility belong on the entry std.system")
+    end
+  end
   local module_names = {}
   for i, M in ipairs(mods) do module_names[i] = M.name end
 
@@ -1804,6 +1819,15 @@ local function evaluate(sys, entry, overrides, platform_override)
   local platform = { system = H.currentSystem, cross = nil }
   for k, v in sorted_pairs(sys_platform or {}) do platform[k] = v end
   for k, v in sorted_pairs(platform_override or {}) do platform[k] = v end
+  if sys.purity or sys.reproducibility then
+    if not ((sys_platform and sys_platform.system) or (platform_override and platform_override.system)) or platform.system == "" then
+      fail("strict build policy requires an explicit platform.system (or --system)")
+    end
+    if not platform.cross or platform.cross == "" then
+      fail("strict build policy requires an explicit platform.cross (or --target); use 'native' for the build platform")
+    end
+  end
+  if platform.cross == "native" then platform.cross = nil end
   platform.target = platform.cross or platform.system
   -- the OS the packages run on (for per-OS flag masks)
   platform.os = os_of(platform.target)
@@ -2125,6 +2149,7 @@ local function evaluate(sys, entry, overrides, platform_override)
 
   return {
     flags = values, origins = freeze(origins), packages = packages, nixpkgs = sys_nixpkgs, repositories = repositories,
+    purity = sys.purity, reproducibility = sys.reproducibility,
     base = next(base_report) and base_report or nil,
     platform = platform, smokeIgnore = sys_smoke, image = image, imagePkgs = image_pkgs,
     priority = has_priority and sys_priority or nil,

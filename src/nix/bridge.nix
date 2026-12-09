@@ -458,7 +458,10 @@ else if phase == "packages" then
     s.packages
 else if phase == "image" then
   let
-    img = s.image or (throw "enewald: the config has no `image`");
+    img = (s.image or (throw "enewald: the config has no `image`"))
+      // lib.optionalAttrs (s ? purityInputs) {
+        purityInputs = s.purityInputs // { configStorePath = builtins.storePath s.purityInputs.configStorePath; };
+      };
     installedLinux = (img.backend or null) == "linux";
     linux = !installedLinux && (img.kernel or "GENERIC") == "linux";
     linuxBuilder = ourNix (if img.type == "selfhost" then "selfhost.nix" else "linux-builder.nix");

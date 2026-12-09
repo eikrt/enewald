@@ -199,26 +199,43 @@ fn finish_eval_root(r: Option<EvalRoot>) -> Result<()> {
     Ok(())
 }
 
-fn run_bridge_enewald_eval(eval: &Path, spec: &Json, phase: &str, nixpkgs: &Path) -> Result<serde_json::Map<String, Json>> {
-    let dir = std::env::temp_dir().join(format!("enewald-eval-{}-{}", std::process::id(), CACHE_MISSES.load(Ordering::Relaxed)));
-    std::fs::create_dir_all(&dir)?;
+fn run_bridge_enewald_eval(eval: &Path, spec: &Json, phase: &str, nixpkgs: &Path, strict: Option<(&Path, &Path)>) -> Result<serde_json::Map<String, Json>> {
+    let dir = match strict {
+        Some((root, _)) => {
+            let dir = root.parent().context("missing private evaluation directory")?.join("evaluator");
+            std::fs::create_dir(&dir)?;
+            dir
+        }
+        None => {
+            let dir = std::env::temp_dir().join(format!("enewald-eval-{}-{}", std::process::id(), CACHE_MISSES.load(Ordering::Relaxed)));
+            std::fs::create_dir_all(&dir)?;
+            dir
+        }
+    };
     let bridge = dir.join("bridge.nix");
     std::fs::write(&bridge, BRIDGE)?;
     let mut cmd = Command::new(eval);
-    cmd.arg(&bridge)
-        .arg("--argstr")
-        .arg("spec")
-        .arg(spec.to_string())
+    cmd.arg(&bridge);
+    if strict.is_some() {
+        for (name, value) in [("spec", spec.to_string()), ("enewaldNix", enewald_nix())] {
+            let file = dir.join(name);
+            std::fs::write(&file, value)?;
+            cmd.arg("--argstr-file").arg(name).arg(file);
+        }
+    } else {
+        cmd.args(["--argstr", "spec", &spec.to_string(), "--argstr", "enewaldNix", &enewald_nix()]);
+    }
+    cmd
         .arg("--argstr")
         .arg("nixpkgsPath")
         .arg(nixpkgs.as_os_str())
-        .args(["--argstr", "phase", phase])
-        .arg("--argstr")
-        .arg("enewaldNix")
-        .arg(enewald_nix());
-    let er = eval_root()?;
+        .args(["--argstr", "phase", phase]);
+    let er = if strict.is_none() { eval_root()? } else { None };
     if let Some(r) = &er {
         cmd.arg("--store-root").arg(&r.root);
+    }
+    if let Some((root, config)) = strict {
+        cmd.env_clear().arg("--store-root").arg(root).arg("--read-root").arg(config);
     }
     let out = cmd.output().with_context(|| format!("running {}", eval.display()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -234,7 +251,7 @@ fn run_bridge_enewald_eval(eval: &Path, spec: &Json, phase: &str, nixpkgs: &Path
 
 fn run_bridge_uncached(spec: &Json, phase: &str, nixpkgs: &Path) -> Result<serde_json::Map<String, Json>> {
     if let Some(eval) = evaluator() {
-        return run_bridge_enewald_eval(&eval, spec, phase, nixpkgs);
+        return run_bridge_enewald_eval(&eval, spec, phase, nixpkgs, None);
     }
     let out = Command::new("nix-instantiate")
         .args(["--eval", "--strict", "--json", "--read-write-mode", "--show-trace", "--expr", BRIDGE])
@@ -281,10 +298,15 @@ pub fn image(spec: &Json, opts: &NixOpts) -> Result<(Instantiated, Option<Instan
     Ok((image, m.get("system").map(parse_instantiated)))
 }
 
-fn parse_instantiated(p: &Json) -> Instantiated {
+pub fn parse_instantiated(p: &Json) -> Instantiated {
     let field = |k: &str| p.get(k).and_then(|x| x.as_str()).unwrap_or_default().to_string();
     Instantiated { drv_path: field("drv"), out_path: field("out"), name: field("name"), flags: p.get("flags").cloned(),
         upstream_drv: p.get("upstream").and_then(|x| x.as_str()).map(str::to_string) }
+}
+
+pub fn strict_bridge(spec: &Json, phase: &str, nixpkgs: &Path, root: &Path, config: &Path) -> Result<serde_json::Map<String, Json>> {
+    let eval = std::env::current_exe()?.with_file_name("enewald-eval");
+    run_bridge_enewald_eval(&eval, spec, phase, nixpkgs, Some((root, config)))
 }
 
 /// Instantiate every package in `spec`, writing the .drv files to the store.

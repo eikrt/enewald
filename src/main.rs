@@ -17,6 +17,7 @@ mod native;
 mod nix;
 mod policy;
 mod profile;
+mod purity;
 mod repro;
 mod builder;
 mod seeds;
@@ -84,7 +85,7 @@ impl Common {
             platform.insert("cross".to_string(), t.clone());
         }
         let recipes = pin_recipes(root, self.recipes.as_deref(), quiet)?;
-        Ok(lua::EvalArgs { flags: self.set.iter().cloned().collect(), platform, recipes })
+        Ok(lua::EvalArgs { flags: self.set.iter().cloned().collect(), platform, recipes, ..Default::default() })
     }
 }
 
@@ -346,6 +347,10 @@ enum Cmd {
     /// builder for each build.
     #[command(hide = true, name = "__sandbox")]
     Sandbox { spec: PathBuf },
+    #[command(hide = true, name = "__purity-check")]
+    PurityCheck { system: String },
+    #[command(hide = true, name = "__purity-receive")]
+    PurityReceive { system: String, #[arg(long)] boot: bool },
     /// Sign narinfo fingerprints (one per line on stdin) with a secret key
     /// file; prints one `name:signature` per line. Run in a builder VM.
     #[command(hide = true)]
@@ -636,6 +641,7 @@ fn boot_cmd(op: BootOp) -> Result<()> {
             json,
         ),
         BootOp::Stage { system, root, esp, esp_disk, esp_part, root_partuuid, console, boot_next, confirm_initial, json } => {
+            purity::check_activation(&root, &system, None)?;
             let r = boot::stage_linux_generation(&boot::StageOpts {
                 root: &root,
                 system: &system,
@@ -883,6 +889,8 @@ fn run() -> Result<()> {
         Cmd::CacheInit { dir, url, key_name, on_builder } => cache_init(dir, url, &key_name, on_builder.as_deref()),
         Cmd::Native { store_root, op } => native_op(store_root, op),
         Cmd::Sandbox { spec } => native::build::sandbox_main(&spec),
+        Cmd::PurityCheck { system } => purity::check_activation(Path::new("/"), &system, None),
+        Cmd::PurityReceive { system, boot } => purity::receive(&system, boot),
         Cmd::SignFingerprints { key_file } => {
             let (name, k) = native::cache::read_secret(&key_file)?;
             for line in std::io::BufRead::lines(std::io::stdin().lock()) {
@@ -1223,6 +1231,9 @@ fn own_config(spec: &mut Json, entry: &str, common: &Common) {
     }
     if let Some(t) = &common.target {
         c["target"] = json!(t);
+    }
+    if purity::requested(spec) && let Some(s) = &common.system {
+        c["system"] = json!(s);
     }
     spec["image"]["config"] = c;
 }
@@ -1654,7 +1665,8 @@ fn switch_local(mut common: Common, boot: bool, root: Option<PathBuf>) -> Result
         own_config_args(&mut common)?;
     }
     let json = common.json;
-    let sys = system(common, false, Some(switch_build_opts()))?.context("the config has no `image`")?.out_path;
+    let built = system_with_policy(common, false, Some(switch_build_opts()), Some(&store.root))?.context("the config has no `image`")?;
+    let sys = built.out_path;
     let sys_real = store.real(&sys);
     // Keep live activation scoped to the running kernel's target.
     if root.is_none()
@@ -1669,18 +1681,33 @@ fn switch_local(mut common: Common, boot: bool, root: Option<PathBuf>) -> Result
             );
         }
     }
-    let act = sys_real.join("bin/enewald-activate");
+    purity::check_activation(&store.root, &sys, built.purity.as_ref())?;
+    let closure = native::cache::topo(&store, &store.closure([sys.as_str()])?.into_iter().collect::<Vec<_>>())?;
+    record_system_closure(&store, &sys, &closure)?;
+    activate_system(&store, &sys, boot, root.is_some())?;
+    if json {
+        println!("{}", json!({ "system": sys, "closure": closure.len(), "boot": boot || root.is_some() }));
+    }
+    Ok(())
+}
+
+fn record_system_closure(store: &native::Store, sys: &str, closure: &[String]) -> Result<()> {
+    let dir = store.root.join("nix/var/enewald/closures");
+    std::fs::create_dir_all(&dir)?;
+    let f = dir.join(store::basename(sys));
+    let tmp = f.with_extension(format!("{}.new", std::process::id()));
+    std::fs::write(&tmp, closure.join("\n") + "\n")?;
+    std::fs::rename(tmp, &f)?;
+    Ok(())
+}
+
+fn activate_system(store: &native::Store, sys: &str, boot: bool, mounted_root: bool) -> Result<()> {
+    let act = store.real(sys).join("bin/enewald-activate");
     if !act.exists() {
         bail!("{sys} is not an enewaldOS system (no bin/enewald-activate)");
     }
-    let closure = native::cache::topo(&store, &store.closure([sys.as_str()])?.into_iter().collect::<Vec<_>>())?;
-    let dir = store.root.join("nix/var/enewald/closures");
-    std::fs::create_dir_all(&dir)?;
-    let f = dir.join(store::basename(&sys));
-    std::fs::write(f.with_extension("new"), closure.join("\n") + "\n")?;
-    std::fs::rename(f.with_extension("new"), &f)?;
     let mut c = std::process::Command::new(&act);
-    if root.is_some() {
+    if mounted_root {
         // it chroots into the root and runs itself there with --boot
         c.arg("--root").arg(&store.root);
     } else if boot {
@@ -1689,9 +1716,6 @@ fn switch_local(mut common: Common, boot: bool, root: Option<PathBuf>) -> Result
     let st = c.status().with_context(|| format!("running {}", act.display()))?;
     if !st.success() {
         bail!("{} failed", act.display());
-    }
-    if json {
-        println!("{}", json!({ "system": sys, "closure": closure.len(), "boot": boot || root.is_some() }));
     }
     Ok(())
 }
@@ -1861,6 +1885,9 @@ fn own_config_args(common: &mut Common) -> Result<()> {
     if common.target.is_none() {
         common.target = c["target"].as_str().map(str::to_string);
     }
+    if common.system.is_none() {
+        common.system = c["system"].as_str().map(str::to_string);
+    }
     common.config = Some(dir.join(entry));
     if !common.json {
         println!("config: {} (this machine's own)", dir.join(entry).display());
@@ -1873,11 +1900,12 @@ fn switch(common: Common, host: &str, port: Option<u16>, identity: Option<PathBu
     let human = !common.json;
     let build = switch_build_opts();
     let json = common.json;
-    let sys = system(common.clone(), false, Some(build.clone()))?.context("the config has no `image`")?.out_path;
+    let built = system(common.clone(), false, Some(build.clone()))?.context("the config has no `image`")?;
+    let sys = built.out_path;
     if Path::new(&sys).join("builder.json").exists() {
         return switch_builder(common, build, &sys, host, port, identity, boot);
     }
-    let target_os = std::fs::read(Path::new(&sys).join("manifest.json"))
+    let target_os = std::fs::read(native::real_path(&sys).join("manifest.json"))
         .ok()
         .and_then(|b| serde_json::from_slice::<Json>(&b).ok())
         .and_then(|m| m["os"].as_str().map(str::to_string));
@@ -1921,6 +1949,17 @@ fn switch(common: Common, host: &str, port: Option<u16>, identity: Option<PathBu
     // directly, as any other user through doas (image.switch_users).
     let user = host.rsplit_once('@').map(|(u, _)| u.to_string()).unwrap_or_else(|| std::env::var("USER").unwrap_or_default());
     let receive = if user == "root" { "/bin/enewald-receive".to_string() } else { "doas /bin/enewald-receive".to_string() };
+    if let Some(evidence) = &built.purity {
+        let store = native::active().context("missing native store for strict SSH switch")?;
+        let activate = format!("{receive} activate-strict {sys}{}", if boot { " --boot" } else { "" });
+        let mut child = ssh(&activate).stdin(Stdio::piped()).spawn().context("starting strict SSH switch")?;
+        let sent = purity::send(&store, evidence, child.stdin.take().expect("piped"));
+        let status = child.wait()?;
+        sent?;
+        if !status.success() { bail!("strict activation on {host} failed"); }
+        if json { println!("{}", json!({ "host": host, "system": sys, "boot": boot })); }
+        return Ok(());
+    }
     let have = ssh("ls /nix/store").output().context("ssh")?;
     if !have.status.success() {
         bail!("ssh {host}: {}", String::from_utf8_lossy(&have.stderr).trim());
@@ -2052,6 +2091,7 @@ fn run_image(common: Common, generations: GenArgs, qemu_args: Vec<String>) -> Re
 struct SystemImage {
     out_path: String,
     native: bool,
+    purity: Option<Json>,
 }
 
 fn check_native_repositories(spec: &Json, common: &Common) -> Result<()> {
@@ -2233,7 +2273,7 @@ fn native_initramfs(root: &Path, ev: &lua::Evaluation, common: &Common, build: O
             }
             published = published_json(cache, &record);
         }
-        image = Some(SystemImage { out_path: store.real(&path).display().to_string(), native: true });
+        image = Some(SystemImage { out_path: store.real(&path).display().to_string(), native: true, purity: None });
         store_path = Some(path);
     }
     if common.json {
@@ -2259,12 +2299,22 @@ fn native_initramfs(root: &Path, ev: &lua::Evaluation, common: &Common, build: O
 
 /// Evaluate (and with `build`, build) a system; returns the built image, if any.
 fn system(common: Common, lua_only: bool, build: Option<BuildOpts>) -> Result<Option<SystemImage>> {
+    system_with_policy(common, lua_only, build, None)
+}
+
+fn system_with_policy(common: Common, lua_only: bool, build: Option<BuildOpts>, activation_root: Option<&Path>) -> Result<Option<SystemImage>> {
     let (root, entry) = split_config(common.config()?)?;
 
     let t0 = Instant::now();
     let eval_args = common.eval_args(&root, common.json)?;
     let ev = lua::evaluate_with(lua::Source::Dir(root.clone()), &entry, lua::Limits::default(), &eval_args)?;
     let lua_time = t0.elapsed();
+    if let Some(root) = activation_root {
+        purity::check_candidate_policy(root, &ev.spec)?;
+    }
+    if purity::requested(&ev.spec) {
+        return purity::system(&root, &entry, &common, &ev, eval_args, lua_only, build.as_ref());
+    }
 
     if lua_only {
         if common.json {
@@ -2675,7 +2725,7 @@ fn system(common: Common, lua_only: bool, build: Option<BuildOpts>) -> Result<Op
                                                  "refusal": p.refusal })),
                     "executor": exec_report, "published": published, "policies": policy_report })
         );
-        return Ok(image.map(|i| SystemImage { out_path: i.out_path, native: false }));
+        return Ok(image.map(|i| SystemImage { out_path: i.out_path, native: false, purity: None }));
     }
 
     println!("packages");
@@ -2752,7 +2802,7 @@ fn system(common: Common, lua_only: bool, build: Option<BuildOpts>) -> Result<Op
     }
     let (hits, misses) = (nix::CACHE_HITS.load(std::sync::atomic::Ordering::Relaxed), nix::CACHE_MISSES.load(std::sync::atomic::Ordering::Relaxed));
     println!("lua eval {lua_time:.1?}, nix instantiate {nix_time:.1?} (nix eval cache: {hits} hits, {misses} misses)");
-    Ok(image.map(|i| SystemImage { out_path: i.out_path, native: false }))
+    Ok(image.map(|i| SystemImage { out_path: i.out_path, native: false, purity: None }))
 }
 
 fn print_exec_report(r: &exec::Report, dry_run: bool) {

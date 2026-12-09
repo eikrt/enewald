@@ -16,6 +16,7 @@ use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 
 pub const SANDBOX_UID: u32 = 1000;
 pub const SANDBOX_GID: u32 = 100;
@@ -23,6 +24,7 @@ const HOME: &str = "/homeless-shelter";
 
 #[derive(Clone, Debug, Default)]
 pub struct BuildOpts {
+    pub strict: bool,
     /// `NIX_BUILD_CORES`.
     pub cores: usize,
     /// A static shell to provide as `/bin/sh` (Nix's `sandbox-paths`).
@@ -34,6 +36,7 @@ pub struct BuildOpts {
 impl BuildOpts {
     pub fn from_env() -> BuildOpts {
         BuildOpts {
+            strict: false,
             cores: std::env::var("ENEWALD_BUILD_CORES").ok().and_then(|c| c.parse().ok()).unwrap_or_else(|| {
                 std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1)
             }),
@@ -384,7 +387,10 @@ fn freebsd_refusal(system: &str, here: &str, root: impl FnOnce() -> bool, linux_
 }
 
 fn run(store: &Store, drv_path: &str, drv: &Drv, opts: &BuildOpts, commit: bool) -> Result<Vec<Record>> {
-    if drv.builder.starts_with("builtin:") {
+    if opts.strict {
+        strict_builder(drv).with_context(|| format!("{drv_path}: strict build policy"))?;
+    }
+    if drv.builder.starts_with("builtin:") && !(opts.strict && super::tree::is_tree(&drv.builder)) {
         return builtin(store, drv_path, drv, commit);
     }
     if let Some(reason) = cannot_build(drv) {
@@ -443,10 +449,12 @@ fn run(store: &Store, drv_path: &str, drv: &Drv, opts: &BuildOpts, commit: bool)
         "inputs": closure.iter().map(|p| json!([p, store.real(p)])).collect::<Vec<_>>(),
         "network": network,
         "system": drv.system,
+        "strict": opts.strict,
         "builder": drv.builder,
         "args": args,
         "env": env,
-        "shell": opts.sandbox_shell,
+        "shell": if opts.strict { None } else { opts.sandbox_shell.as_ref() },
+        "tree": (opts.strict && super::tree::is_tree(&drv.builder)).then(|| json!({ "spec": drv.env.get("spec"), "out": drv.outputs.get("out") })),
     });
     let spec_file = work.join("spec.json");
     std::fs::write(&spec_file, spec.to_string())?;
@@ -457,6 +465,9 @@ fn run(store: &Store, drv_path: &str, drv: &Drv, opts: &BuildOpts, commit: bool)
     let status = (|| -> Result<_> {
         let mut cmd = std::process::Command::new(std::env::current_exe()?);
         cmd.arg("__sandbox").arg(&spec_file);
+        if opts.strict {
+            cmd.env_clear().stdin(Stdio::null());
+        }
         if opts.verbose {
             Ok(cmd.status()?)
         } else {
@@ -480,6 +491,36 @@ fn run(store: &Store, drv_path: &str, drv: &Drv, opts: &BuildOpts, commit: bool)
     let res = register_outputs(store, drv_path, drv, &chroot, &closure, commit);
     nar::remove_tree(&work)?;
     res
+}
+
+pub fn strict_builder(drv: &Drv) -> Result<()> {
+    if drv.outputs.is_empty() || drv.outputs.values().any(|out| parse_store_path(out).is_err()) {
+        bail!("strict builds require known store output paths");
+    }
+    if drv.fixed_output && (drv.outputs.len() != 1 || drv.output_hash.as_ref().is_none_or(|(algo, hash)| {
+        !matches!(algo.as_str(), "sha256" | "r:sha256") || hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit())
+    })) {
+        bail!("strict builds require a single verifiable SHA-256 fixed output");
+    }
+    if drv.builder == "builtin:fetchurl" {
+        if !drv.fixed_output || !drv.input_drvs.is_empty() || !drv.input_srcs.is_empty() {
+            bail!("the strict fetcher requires a fixed hash and no build inputs");
+        }
+        return Ok(());
+    }
+    if !cfg!(target_os = "linux") {
+        bail!("strict build isolation requires the local Linux namespace executor");
+    }
+    if super::tree::is_tree(&drv.builder) && !drv.fixed_output {
+        return Ok(());
+    }
+    if !drv.builder.starts_with("/nix/store/") {
+        bail!("unsupported strict builder {}", drv.builder);
+    }
+    if let Some(reason) = cannot_build(drv) {
+        bail!("{reason}");
+    }
+    Ok(())
 }
 
 fn register_outputs(store: &Store, drv_path: &str, drv: &Drv, chroot: &Path, closure: &BTreeSet<String>, commit: bool) -> Result<Vec<Record>> {
@@ -819,7 +860,31 @@ fn child(spec: &Json, network: bool) -> Result<()> {
     check(unsafe { libc::chroot(cstr(&root).as_ptr()) }, || "chroot".into())?;
     check(unsafe { libc::chdir(cstr("/build").as_ptr()) }, || "chdir /build".into())?;
 
+    if spec["strict"].as_bool() == Some(true) {
+        drop_privileges()?;
+    }
+
+    if let Some(tree) = spec["tree"].as_object() {
+        let out = tree["out"].as_str().context("missing tree output")?;
+        let spec = tree["spec"].as_str().context("missing tree spec")?;
+        super::tree::build(spec, out, Path::new(out), &|p| Path::new(p).to_path_buf())?;
+        unsafe { libc::_exit(0) };
+    }
+
     exec_builder(&spec).map(|_| ())
+}
+
+#[cfg(target_os = "linux")]
+fn drop_privileges() -> Result<()> {
+    #[repr(C)]
+    struct Header { version: u32, pid: i32 }
+    #[repr(C)]
+    struct Capabilities { effective: u32, permitted: u32, inheritable: u32 }
+    check(unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) }, || "setting no_new_privs".into())?;
+    let header = Header { version: 0x2008_0522, pid: 0 };
+    let caps = [const { Capabilities { effective: 0, permitted: 0, inheritable: 0 } }; 2];
+    check(unsafe { libc::syscall(libc::SYS_capset, &header, caps.as_ptr()) } as libc::c_int, || "dropping sandbox capabilities".into())?;
+    Ok(())
 }
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]

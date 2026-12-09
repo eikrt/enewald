@@ -137,6 +137,7 @@ struct Record<'a> {
 pub struct Store {
     /// Write objects under this root (`/` for the real store).
     pub root: Option<PathBuf>,
+    read_roots: Vec<PathBuf>,
     /// Derivations by absolute drv path: (hash derivation modulo, derivation).
     drvs: RefCell<BTreeMap<String, (Sha256, Derivation)>>,
 }
@@ -151,7 +152,35 @@ impl HashDerivationModuloLookup for Lookup<'_> {
 
 impl Store {
     pub fn new(root: Option<PathBuf>) -> Store {
-        Store { root, drvs: RefCell::default() }
+        Store { root, read_roots: Vec::new(), drvs: RefCell::default() }
+    }
+
+    pub fn restrict_reads(&mut self, roots: Vec<PathBuf>) {
+        self.read_roots = roots;
+    }
+
+    pub fn restricted(&self) -> bool {
+        !self.read_roots.is_empty()
+    }
+
+    pub fn readable(&self, path: &Path) -> std::io::Result<PathBuf> {
+        if !self.restricted() {
+            return Ok(self.real(path));
+        }
+        let real = if let Ok(rel) = path.strip_prefix(STORE_DIR) {
+            self.root.as_ref().unwrap().join("nix/store").join(rel)
+        } else {
+            path.to_path_buf()
+        };
+        let allowed = |p: &Path| self.read_roots.iter().any(|root| p.starts_with(root));
+        let denied = || std::io::Error::new(std::io::ErrorKind::PermissionDenied,
+            format!("strict evaluation cannot read {}", path.display()));
+        if !allowed(&real) {
+            return Err(denied());
+        }
+        let canonical = real.canonicalize()?;
+        if !allowed(&canonical) { return Err(denied()); }
+        Ok(canonical)
     }
 
     /// Where a path really is: a store path under a store root that isn't `/`

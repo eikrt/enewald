@@ -47,6 +47,14 @@ nix-shell --run 'cargo build --locked --bin enewald'
 
 `--lua-only` prints the resolved flags and package specification. The dry run evaluates the pinned nixpkgs and reports what would be built or fetched. Drop `--dry-run` to build the packages, and add `-o result` to create result links.
 
+### Strict build policy
+
+Set `purity = "strict"` on the entry `std.system`. Declare both `platform.system` and `platform.cross`, using `cross = "native"` when the targets match, and pin the external sources you use in `enewald.lock`. Strict builds use the sibling `enewald-eval`, a private store, and the local Linux namespace executor for ordinary derivations. Set `ENEWALD_STORE_ROOT` to a writable native store for the verified outputs. Strict mode rebuilds ordinary dependencies from the evaluated graph. Hash-pinned sources and bootstrap artifacts can be imported by exact hash.
+
+Add `reproducibility = "required"` to check exact output hashes in a second build, including the requested system or disk image. Results are available in `enewald build --json`. A cache signature alone does not satisfy this setting. The strict executor currently refuses native-only recipe backends, remote builders, store-daemon realisation, and profile image rewriting.
+
+An installed machine can require the policy by creating a root-owned `/var/db/enewald/purity-policy.json` with `{"purity":"strict"}`. Add `"reproducibility":"required"` to require the rebuild check for incoming generations. Strict SSH switches also require `"trustedKeys":["name:base64-public-key"]` on the receiver and `ENEWALD_PURITY_SIGNING_KEY` pointing at the builder’s corresponding secret key file. The receiving system verifies the signed evidence and closure bytes before activation. It needs a version of enewald with the strict receiver already installed.
+
 ## Boot a native Linux initramfs
 
 The [native initramfs configuration](examples/native-initramfs/config.lua) selects only the `enewald` repository. Its packages come from the pinned recipe collection. Enewald fetches the pinned BusyBox and Linux kernel seeds from signed caches. When Hello is missing, it verifies the source archive and uses the pinned Autotools toolchain in an offline aarch64 Linux VM. It runs the recipe's tests and packages a static `/bin/hello`. The build uses a compiled Enewald CLI and `qemu-system-aarch64` with 9p support for source builds.

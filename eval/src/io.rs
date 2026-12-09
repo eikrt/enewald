@@ -21,25 +21,29 @@ impl EvalIO for Io {
         if path.starts_with(COREPKGS) {
             return Ok(path == Path::new(COREPKGS) || path == Path::new(FETCHURL));
         }
-        StdIO.path_exists(&self.store.real(path))
+        match self.store.readable(path) {
+            Ok(path) => StdIO.path_exists(&path),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        }
     }
 
     fn open(&self, path: &Path) -> io::Result<Box<dyn io::Read>> {
         if path == Path::new(FETCHURL) {
             return Ok(Box::new(io::Cursor::new(&b"builtins.__fetchurl"[..])));
         }
-        StdIO.open(&self.store.real(path))
+        StdIO.open(&self.store.readable(path)?)
     }
 
     fn file_type(&self, path: &Path) -> io::Result<FileType> {
         if path == Path::new(FETCHURL) {
             return Ok(FileType::Regular);
         }
-        StdIO.file_type(&self.store.real(path))
+        StdIO.file_type(&self.store.readable(path)?)
     }
 
     fn read_dir(&self, path: &Path) -> io::Result<Vec<(bytes::Bytes, FileType)>> {
-        StdIO.read_dir(&self.store.real(path))
+        StdIO.read_dir(&self.store.readable(path)?)
     }
 
     /// A path coerced to a string is copied to the store, named after its
@@ -52,7 +56,7 @@ impl EvalIO for Io {
         let name = nix_compat::store_path::StorePathName::from_slice(base.as_bytes())
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?
             .to_owned();
-        let tree = Tree::read(&self.store.real(path))?;
+        let tree = Tree::read(&self.store.readable(path)?)?;
         let out = self.store.add_tree(&name, &tree, true, None).map_err(io::Error::other)?;
         Ok(PathBuf::from(out))
     }
@@ -62,6 +66,6 @@ impl EvalIO for Io {
     }
 
     fn get_env(&self, key: &OsStr) -> Option<OsString> {
-        std::env::var_os(key)
+        if self.store.restricted() { None } else { std::env::var_os(key) }
     }
 }

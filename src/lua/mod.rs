@@ -10,7 +10,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use mlua::{Function, HookTriggers, Lua, LuaOptions, StdLib, Table, Value, VmState};
 use serde_json::{Map, Value as Json};
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
@@ -21,16 +21,24 @@ const PRELUDE: &str = include_str!("prelude.lua");
 pub enum Source {
     /// A directory on disk: module `profiles/base` is `<dir>/profiles/base.lua`.
     Dir(PathBuf),
+    Snapshot { root: PathBuf, tracked: BTreeSet<PathBuf> },
     /// In-memory modules (tests): module name -> source text.
     #[cfg_attr(not(test), allow(dead_code))]
     Mem(BTreeMap<String, String>),
 }
 
 impl Source {
+    fn dir(&self) -> Option<&Path> {
+        match self {
+            Source::Dir(root) | Source::Snapshot { root, .. } => Some(root),
+            Source::Mem(_) => None,
+        }
+    }
+
     /// Whether module `name` exists (without reading it into the inputs).
     fn has_module(&self, name: &str) -> bool {
         match self {
-            Source::Dir(root) => root.join(format!("{name}.lua")).is_file(),
+            Source::Dir(root) | Source::Snapshot { root, .. } => root.join(format!("{name}.lua")).is_file(),
             Source::Mem(m) => m.contains_key(name),
         }
     }
@@ -38,7 +46,7 @@ impl Source {
     /// Whether a directory `rel` exists inside this source tree.
     fn has_dir(&self, rel: &str) -> bool {
         match self {
-            Source::Dir(root) => root.join(rel).is_dir(),
+            Source::Dir(root) | Source::Snapshot { root, .. } => root.join(rel).is_dir(),
             Source::Mem(m) => {
                 let prefix = format!("{rel}/");
                 m.keys().any(|k| k.starts_with(&prefix))
@@ -48,9 +56,12 @@ impl Source {
 
     fn read_module(&self, name: &str) -> Result<(String, String)> {
         match self {
-            Source::Dir(root) => {
+            Source::Dir(root) | Source::Snapshot { root, .. } => {
                 let rel = format!("{name}.lua");
                 let p = root.join(&rel);
+                if matches!(self, Source::Snapshot { .. }) && !p.canonicalize()?.starts_with(root) {
+                    bail!("module '{name}': resolves outside the captured source");
+                }
                 let text = std::fs::read_to_string(&p).with_context(|| format!("module '{name}': cannot read {}", p.display()))?;
                 Ok((rel, text))
             }
@@ -67,15 +78,15 @@ impl Source {
 
     fn resolve_path_in(&self, base: &str, rel: &str) -> Result<(PathBuf, Vec<u8>)> {
         match self {
-            Source::Dir(root) => {
+            Source::Dir(root) | Source::Snapshot { root, .. } => {
                 let root_dir = if base.is_empty() { root.clone() } else { root.join(base) };
                 let p = root_dir.join(rel);
-                let bytes = std::fs::read(&p).with_context(|| format!("std.path: cannot read {}", p.display()))?;
                 let abs = p.canonicalize()?;
                 let root_canon = root_dir.canonicalize()?;
                 if !abs.starts_with(&root_canon) {
                     bail!("std.path(\"{rel}\"): resolves outside the config root");
                 }
+                let bytes = std::fs::read(&abs).with_context(|| format!("std.path: cannot read {}", abs.display()))?;
                 Ok((abs, bytes))
             }
             Source::Mem(m) => {
@@ -94,48 +105,48 @@ impl Source {
     /// stay out. The names cross to Nix, which needs no `builtins.fetchGit`
     /// (Snix has none) to select them.
     fn resolve_tree(&self, rel: &str) -> Result<(PathBuf, String, Vec<String>)> {
-        let Source::Dir(root) = self else { bail!("std.source(\"{rel}\"): only for configs read from a directory") };
+        let (root, tracked) = match self {
+            Source::Dir(root) => (root, None),
+            Source::Snapshot { root, tracked } => (root, Some(tracked)),
+            Source::Mem(_) => bail!("std.source(\"{rel}\"): only for configs read from a directory"),
+        };
         let root = root.canonicalize()?;
         let abs = root.join(rel).canonicalize().with_context(|| format!("std.source(\"{rel}\")"))?;
         if !abs.starts_with(&root) {
             bail!("std.source(\"{rel}\"): resolves outside the config root");
         }
-        // Any directory of a git working tree: `git ls-files` there lists the
-        // tracked files below it, relative to it.
-        let inside = std::process::Command::new("git")
-            .arg("-C")
-            .arg(&abs)
-            .args(["rev-parse", "--is-inside-work-tree"])
-            .output()
-            .context("running git rev-parse")?;
-        if !inside.status.success() || inside.stdout.trim_ascii() != b"true" {
-            bail!("std.source(\"{rel}\"): {} is not in a git working tree", abs.display());
-        }
-        let out = std::process::Command::new("git")
-            .arg("-C")
-            .arg(&abs)
-            .args(["ls-files", "-z", "--cached"])
-            .output()
-            .context("running git ls-files")?;
-        if !out.status.success() {
-            bail!("std.source(\"{rel}\"): git ls-files: {}", String::from_utf8_lossy(&out.stderr).trim_end());
-        }
-        let mut names: Vec<&[u8]> = out.stdout.split(|&b| b == 0).filter(|n| !n.is_empty()).collect();
-        names.sort();
+        let names = match tracked {
+            Some(tracked) => {
+                let prefix = abs.strip_prefix(&root)?;
+                tracked.iter().filter_map(|path| path.strip_prefix(prefix).ok())
+                    .map(|path| path.to_str().context("non-UTF-8 tracked file").map(str::to_owned))
+                    .collect::<Result<BTreeSet<_>>>()?
+            }
+            None => tracked_files(&abs)?,
+        };
         let mut h = blake3::Hasher::new();
         let mut files = Vec::new();
-        for n in names {
-            let name = String::from_utf8(n.to_vec())
-                .map_err(|_| anyhow::anyhow!("std.source(\"{rel}\"): a tracked file name is not UTF-8"))?;
+        for name in names {
             // A tracked file deleted from the working tree isn't part of it.
             let Ok(bytes) = std::fs::read(abs.join(&name)) else { continue };
-            h.update(n);
+            h.update(name.as_bytes());
             h.update(&[0]);
             h.update(blake3::hash(&bytes).as_bytes());
             files.push(name);
         }
         Ok((abs, h.finalize().to_hex().to_string(), files))
     }
+}
+
+pub fn tracked_files(dir: &Path) -> Result<BTreeSet<String>> {
+    let out = std::process::Command::new("git").arg("-C").arg(dir)
+        .args(["ls-files", "-z", "--cached"]).output().context("running git ls-files")?;
+    if !out.status.success() {
+        bail!("{}: git ls-files: {}", dir.display(), String::from_utf8_lossy(&out.stderr).trim_end());
+    }
+    out.stdout.split(|&b| b == 0).filter(|n| !n.is_empty())
+        .map(|n| String::from_utf8(n.to_vec()).context("a tracked file name is not UTF-8"))
+        .collect()
 }
 
 /// Module names and `std.path` arguments: relative, `/`-separated, no `..`.
@@ -161,6 +172,7 @@ pub fn recipe_shard(name: &str) -> String {
 pub enum RecipeCollection {
     /// Already materialized on disk (`--recipes PATH`) or in memory (tests).
     Ready(Source),
+    Verified { source: Source, hash: String },
     /// Pinned in `enewald.lock`; realised lazily on first access to `enewald.*`.
     Locked { pin: crate::lock::SourcePin, lock_file: PathBuf },
 }
@@ -202,6 +214,10 @@ impl Host {
         match &self.recipes {
             None => Ok(None),
             Some(RecipeCollection::Ready(s)) => Ok(Some(s.clone())),
+            Some(RecipeCollection::Verified { source, hash }) => {
+                self.inputs.insert("<recipes>".into(), hash.clone());
+                Ok(Some(source.clone()))
+            }
             Some(RecipeCollection::Locked { pin, lock_file }) => {
                 let pin = pin.clone();
                 let lock_file = lock_file.clone();
@@ -303,6 +319,7 @@ pub fn evaluate(source: Source, entry: &str, limits: Limits) -> Result<Evaluatio
 /// Command-line inputs to an evaluation.
 #[derive(Clone, Debug, Default)]
 pub struct EvalArgs {
+    pub initial_system: Option<String>,
     /// Highest-precedence flag layer (`--set flag=value`).
     pub flags: BTreeMap<String, Json>,
     /// Platform overrides: `system` (`--system`) and `cross` (`--target`).
@@ -478,7 +495,7 @@ fn evaluate_inner(
     h.set("nixpkgs_bin", PkgRef::root_with("binary"))?;
     h.set("package", lua.create_function(PkgRef::from_recipe)?)?;
     h.set("realise", lua.create_function(PkgRef::with_realise)?)?;
-    h.set("currentSystem", host_system())?;
+    h.set("currentSystem", args.initial_system.clone().unwrap_or_else(host_system))?;
     h.set(
         "refkey",
         lua.create_function(|_, u: mlua::AnyUserData| {
@@ -593,6 +610,11 @@ fn evaluate_inner(
     spec.insert("nixpkgs".into(), nixpkgs_args);
     spec.insert("platform".into(), platform.clone());
     spec.insert("packages".into(), Json::Object(pkgs));
+    for field in ["purity", "reproducibility"] {
+        if let Some(value) = result.get::<Option<String>>(field)? {
+            spec.insert(field.into(), Json::String(value));
+        }
+    }
     if let v @ Value::Table(_) = result.get::<Value>("repositories")? {
         spec.insert("repositories".into(), unwrap_val(v, "repositories")?);
     }
@@ -660,9 +682,10 @@ fn evaluate_inner(
         .is_none_or(|repos| repos.iter().any(|repo| repo == "enewald"));
     let targets_freebsd = platform.get("cross").or_else(|| platform.get("system"))
         .and_then(Json::as_str).is_some_and(|target| target.ends_with("-freebsd"));
-    if use_enewald && (targets_freebsd || matches!(host.recipes, Some(RecipeCollection::Ready(_))))
-        && let Some(Source::Dir(root)) = host.ensure_recipes().map_err(mlua::Error::external)?
-        && let Some((dir, hash)) = freebsd_bootstrap(&root).map_err(mlua::Error::external)?
+    if use_enewald && (targets_freebsd || matches!(host.recipes, Some(RecipeCollection::Ready(_) | RecipeCollection::Verified { .. })))
+        && let Some(source) = host.ensure_recipes().map_err(mlua::Error::external)?
+        && let Some(root) = source.dir()
+        && let Some((dir, hash)) = freebsd_bootstrap(root).map_err(mlua::Error::external)?
     {
         host.inputs.insert("<freebsd-bootstrap>".into(), hash.clone());
         spec.insert("freebsdBootstrap".into(), serde_json::json!({ "path": dir, "hash": hash }));

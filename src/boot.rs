@@ -1161,6 +1161,14 @@ pub fn confirm_running(esp_mount: Option<&Path>, esp_disk: Option<&Path>, esp_pa
         }
         Target::Linux => {
             let gen_n = gen_n.context("cannot determine running Linux generation (/system/generation missing)")?;
+            // The test EFI backend has no running UKI. On a real boot, the
+            // live userspace generation marker can move ahead of the kernel.
+            if std::env::var_os("ENEWALD_EFIVARS_DIR").is_none() {
+                let cmdline = std::fs::read_to_string("/proc/cmdline").context("reading the booted Linux generation")?;
+                let system = std::fs::read_link(root.join("nix/var/enewald/generations").join(gen_n.to_string()))?;
+                check_booted_linux(&cmdline, gen_n, &system)?;
+                crate::purity::check_activation(&root, system.to_str().context("invalid booted system path")?, None)?;
+            }
             let mut state = BootState::load(&root)?;
             if let Some(prev) = state.confirmed_generation
                 && prev != gen_n
@@ -1251,6 +1259,16 @@ pub fn confirm_running(esp_mount: Option<&Path>, esp_disk: Option<&Path>, esp_pa
                 }
             }
         }
+    }
+    Ok(())
+}
+
+fn check_booted_linux(cmdline: &str, generation: u32, system: &Path) -> Result<()> {
+    let mut gens = cmdline.split_whitespace().filter_map(|arg| arg.strip_prefix("enewald.gen="));
+    let mut systems = cmdline.split_whitespace().filter_map(|arg| arg.strip_prefix("enewald.system="));
+    if gens.next().and_then(|n| n.parse().ok()) != Some(generation) || gens.next().is_some()
+        || systems.next().map(Path::new) != Some(system) || systems.next().is_some() {
+        bail!("generation {generation} is not the booted Linux generation; reboot into it before confirming");
     }
     Ok(())
 }
@@ -1603,6 +1621,16 @@ pub fn gc_linux_generations(root: &Path, esp_mount: &Path, keep_newest: usize, d
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn linux_confirmation_matches_the_booted_kernel_and_system() {
+        let system = Path::new("/nix/store/example-system");
+        let cmdline = "console=ttyAMA0 enewald.gen=1 enewald.system=/nix/store/example-system";
+        check_booted_linux(cmdline, 1, system).unwrap();
+        assert!(check_booted_linux(cmdline, 2, system).is_err());
+        assert!(check_booted_linux(cmdline, 1, Path::new("/nix/store/other-system")).is_err());
+        assert!(check_booted_linux(&format!("{cmdline} enewald.gen=2"), 1, system).is_err());
+    }
 
     fn fake_stub() -> Vec<u8> {
         let mut b = vec![0u8; 0x2000];

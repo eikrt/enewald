@@ -1169,6 +1169,7 @@ List disks with sysctl kern.disks. To install, run enewald-install <disk> and co
       entry = ownConfig.entry;
       set = ownConfig.set or { };
     } // lib.optionalAttrs (ownConfig ? target) { target = ownConfig.target; }
+      // lib.optionalAttrs (ownConfig ? system) { system = ownConfig.system; }
       // lib.optionalAttrs (ownConfig ? recipes) { recipes = "${builtins.storePath ownConfig.recipes}"; }
       // lib.optionalAttrs (ownConfigLock != null) { lock = "${ownConfigLock}"; }) + "\n";
     # enewald-config-sync [message]: bring the checkout to this system's config.
@@ -1773,6 +1774,9 @@ List disks with sysctl kern.disks. To install, run enewald-install <disk> and co
     cur=$(cat /system/generation)
     prev=""; for x in $(gens); do [ "$x" -lt "$cur" ] && prev=$x; done
     [ -n "$prev" ] || { echo "enewald-rollback: generation $cur is the oldest" >&2; exit 1; }
+    if [ -e /var/db/enewald/purity-policy.json ] || [ -L /var/db/enewald/purity-policy.json ]; then
+      enewald __purity-check "$(sysof "$prev")"
+    fi
     exec $g/$prev/bin/enewald-activate "$@"
   '';
 
@@ -1900,6 +1904,12 @@ List disks with sysctl kern.disks. To install, run enewald-install <disk> and co
     PATH=/sbin:/bin:/usr/sbin:/usr/bin; export PATH
     ${genLib}
     need_installed
+    case "''${1:-}" in
+      store|register|closure)
+        if [ -e /var/db/enewald/purity-policy.json ] || [ -L /var/db/enewald/purity-policy.json ]; then
+          echo "enewald-receive: this machine requires a verified transfer" >&2; exit 1
+        fi ;;
+    esac
     sysarg() {
       case "''${1:-}" in
         /nix/store/*/*|*..*) ;;
@@ -1937,7 +1947,14 @@ List disks with sysctl kern.disks. To install, run enewald-install <disk> and co
       activate)
         sysarg "''${2:-}"
         case "''${3:-}" in --boot|"") ;; *) echo "enewald-receive: activate <system> [--boot]" >&2; exit 2 ;; esac
+        if [ -e /var/db/enewald/purity-policy.json ] || [ -L /var/db/enewald/purity-policy.json ]; then
+          enewald __purity-check "$2"
+        fi
         exec "$2/bin/enewald-activate" ''${3:+"$3"} ;;
+      activate-strict)
+        [ "$#" -ge 2 ] && [ "$#" -le 3 ] || exit 2
+        case "''${3:-}" in --boot|"") ;; *) exit 2 ;; esac
+        exec enewald __purity-receive "$2" ''${3:+"$3"} ;;
       *) echo "usage: enewald-receive store | register | closure <system> | activate <system> [--boot]" >&2; exit 2 ;;
     esac
   '';
@@ -2159,7 +2176,7 @@ List disks with sysctl kern.disks. To install, run enewald-install <disk> and co
     ++ [
       { file = "enewald-stage1"; text = installedStage1; exec = true; subst = true; }
       { file = "etc/enewald/target"; text = "freebsd\n"; }
-      { file = "manifest.json"; text = builtins.toJSON {
+      { file = "manifest.json"; text = builtins.toJSON ({
           version = 1;
           backend = "freebsd";
           target = hp.config;
@@ -2173,7 +2190,7 @@ List disks with sysctl kern.disks. To install, run enewald-install <disk> and co
             loader = "EFI/BOOT/BOOT${efiArch}.EFI";
             kernel = "kernel/kernel";
           };
-        } + "\n"; }
+        } // lib.optionalAttrs (image ? purityInputs) { purity = image.purityInputs; }) + "\n"; }
       { file = "sbin/poweroff"; text = "#!/bin/sh\nexec /sbin/halt -p \"$@\"\n"; exec = true; }
       { link = "bin/poweroff"; to = "/sbin/poweroff"; }
       # the kernel (copied onto the ISO's /boot/gen-N/: the loader reads real files)

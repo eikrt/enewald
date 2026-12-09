@@ -40,6 +40,7 @@ fn main() {
     let mut file: Option<String> = None;
     let mut argstrs: Vec<(String, String)> = Vec::new();
     let mut root: Option<PathBuf> = None;
+    let mut read_roots = Vec::new();
     let mut nix_path = vec![format!("nix={}", io::COREPKGS)];
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -47,7 +48,16 @@ fn main() {
                 let (Some(n), Some(v)) = (args.next(), args.next()) else { usage() };
                 argstrs.push((n, v));
             }
+            "--argstr-file" => {
+                let (Some(n), Some(path)) = (args.next(), args.next()) else { usage() };
+                let value = std::fs::read_to_string(&path).unwrap_or_else(|e| {
+                    eprintln!("enewald-eval: {path}: {e}");
+                    std::process::exit(1);
+                });
+                argstrs.push((n, value));
+            }
             "--store-root" => root = Some(PathBuf::from(args.next().unwrap_or_else(|| usage()))),
+            "--read-root" => read_roots.push(PathBuf::from(args.next().unwrap_or_else(|| usage()))),
             "-I" => nix_path.push(args.next().unwrap_or_else(|| usage())),
             "-h" | "--help" => usage(),
             _ if file.is_none() && !a.starts_with('-') => file = Some(a),
@@ -59,21 +69,35 @@ fn main() {
         eprintln!("enewald-eval: {file}: {e}");
         std::process::exit(1)
     });
-    let fields: String = argstrs.iter().map(|(n, v)| format!("{n} = {}; ", nix_string(v))).collect();
+    let fields: String = argstrs.iter().map(|(n, v)| format!("{} = {}; ", nix_string(n), nix_string(v))).collect();
     let code = format!("builtins.toJSON (import {} {{ {fields}}})", nix_string(&file.to_string_lossy()));
 
-    let store = Rc::new(store::Store::new(root));
+    let mut store = store::Store::new(root);
+    let restricted = !read_roots.is_empty();
+    if restricted {
+        let Some(root) = &store.root else { usage() };
+        read_roots.push(root.join("nix/store"));
+        read_roots.push(PathBuf::from(&file));
+        let resolved = read_roots.into_iter().map(|p| p.canonicalize()).collect::<std::io::Result<Vec<_>>>()
+            .unwrap_or_else(|e| { eprintln!("enewald-eval: setting strict read roots: {e}"); std::process::exit(1) });
+        store.restrict_reads(resolved);
+    }
+    let mut io_builtins = snix_eval::builtins::impure_builtins();
+    if store.restricted() {
+        io_builtins.retain(|(name, _)| *name != "currentTime");
+    }
+    let store = Rc::new(store);
     let eval = snix_eval::Evaluation::builder(Box::new(io::Io { store: store.clone() }) as Box<dyn snix_eval::EvalIO>)
         .enable_import()
         .mode(snix_eval::EvalMode::Strict)
-        .add_builtins(snix_eval::builtins::impure_builtins())
+        .add_builtins(io_builtins)
         .add_builtins(builtins::all(store.clone()))
         .nix_path(Some(nix_path.join(":")))
         .build();
     let result = eval.evaluate(&code, None);
     if !result.errors.is_empty() {
         for e in &result.errors {
-            eprint!("{}", e.fancy_format_str());
+            if restricted { eprintln!("{e}"); } else { eprint!("{}", e.fancy_format_str()); }
         }
         std::process::exit(1);
     }
@@ -94,6 +118,27 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restricted_evaluation_reads_only_captured_inputs() {
+        use snix_eval::EvalIO;
+        let dir = std::env::temp_dir().join(format!("enewald-eval-restricted-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let captured = dir.join("config");
+        std::fs::create_dir_all(&captured).unwrap();
+        let outside = dir.join("outside");
+        std::fs::write(&outside, "outside").unwrap();
+        std::fs::write(captured.join("input"), "captured").unwrap();
+        std::os::unix::fs::symlink(&outside, captured.join("escape")).unwrap();
+        let mut store = store::Store::new(Some(dir.clone()));
+        store.restrict_reads(vec![captured.canonicalize().unwrap()]);
+        let io = io::Io { store: Rc::new(store) };
+        assert!(io.open(&captured.join("input").canonicalize().unwrap()).is_ok());
+        assert!(io.open(&outside).is_err());
+        assert!(io.open(&captured.canonicalize().unwrap().join("escape")).is_err());
+        assert!(io.get_env(std::ffi::OsStr::new("PATH")).is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     fn eval_json(expr: &str) -> Result<serde_json::Value, String> {
         let store = Rc::new(store::Store::new(None));

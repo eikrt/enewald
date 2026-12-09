@@ -932,6 +932,7 @@ let
       entry = ownConfig.entry;
       set = ownConfig.set or { };
     } // lib.optionalAttrs (ownConfig ? target) { target = ownConfig.target; }
+      // lib.optionalAttrs (ownConfig ? system) { system = ownConfig.system; }
       // lib.optionalAttrs (ownConfig ? recipes) { recipes = "${builtins.storePath ownConfig.recipes}"; }
       // lib.optionalAttrs (ownConfigLock != null) { lock = "${ownConfigLock}"; }) + "\n";
     "enewald-config-sync" = ''
@@ -1087,6 +1088,9 @@ let
       [ "$x" -lt "$cur" ] && prev=$x
     done
     [ -n "$prev" ] || { echo "enewald-rollback: generation $cur is the oldest" >&2; exit 1; }
+    if [ -e /var/db/enewald/purity-policy.json ] || [ -L /var/db/enewald/purity-policy.json ]; then
+      enewald __purity-check "$(cd "/nix/var/enewald/generations/$prev" && pwd -P)"
+    fi
     exec enewald boot next linux --generation "$prev"
   '';
 
@@ -1158,6 +1162,12 @@ let
     set -eu
     PATH=/sbin:/bin:/usr/sbin:/usr/bin; export PATH
     [ -e /enewald-installed ] || { echo "enewald-receive: not an installed system" >&2; exit 1; }
+    case "''${1:-}" in
+      store|register|closure)
+        if [ -e /var/db/enewald/purity-policy.json ] || [ -L /var/db/enewald/purity-policy.json ]; then
+          echo "enewald-receive: this machine requires a verified transfer" >&2; exit 1
+        fi ;;
+    esac
     sysarg() {
       case "''${1:-}" in
         /nix/store/*/*|*..*) ;;
@@ -1191,12 +1201,19 @@ let
       activate)
         sysarg "''${2:-}"
         case "''${3:-}" in --boot|"") ;; *) echo "enewald-receive: activate <system> [--boot]" >&2; exit 2 ;; esac
+        if [ -e /var/db/enewald/purity-policy.json ] || [ -L /var/db/enewald/purity-policy.json ]; then
+          enewald __purity-check "$2"
+        fi
         exec "$2/bin/enewald-activate" ''${3:+"$3"} ;;
+      activate-strict)
+        [ "$#" -ge 2 ] && [ "$#" -le 3 ] || exit 2
+        case "''${3:-}" in --boot|"") ;; *) exit 2 ;; esac
+        exec enewald __purity-receive "$2" ''${3:+"$3"} ;;
       *) echo "usage: enewald-receive store | register | closure <system> | activate <system> [--boot]" >&2; exit 2 ;;
     esac
   '';
 
-  systemManifest = builtins.toJSON {
+  systemManifest = builtins.toJSON ({
     version = 1;
     backend = "linux";
     target = hp.config;
@@ -1212,7 +1229,7 @@ let
       stub = "kernel/linuxaa64.efi.stub";
       kernelVersion = kernelVersion;
     };
-  };
+  } // lib.optionalAttrs (image ? purityInputs) { purity = image.purityInputs; });
 
   # --- one generation: the Linux system store path -----------------------------
   system = assert _checkTarget; enewaldTree "${name}-linux-system-${hp.parsed.cpu.name}" (

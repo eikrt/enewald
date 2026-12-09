@@ -159,6 +159,24 @@ pub struct Substituter {
 }
 
 impl Substituter {
+    pub fn pinned(lock: Option<&crate::lock::CachePin>) -> Self {
+        let mut caches = Vec::new();
+        let mut keys = vec![NIXOS_KEY.to_string()];
+        if let Some(lock) = lock {
+            caches.push(Cache::new(&lock.url));
+            keys.extend(lock.public_keys.iter().cloned());
+        }
+        caches.push(Cache::new(NIXOS_CACHE));
+        Self { caches, keys }
+    }
+
+    pub fn substitute_independent(&self, store: &Store, path: &str, hash: &str) -> Result<()> {
+        let (info, cache) = self.query(path)?.with_context(|| format!("pinned input {path} is unavailable"))?;
+        if normalize_hash(&info.nar_hash)? != hash || info.references.iter().any(|reference| reference != path) {
+            bail!("{path}: pinned input requires matching bytes and no unpinned references");
+        }
+        fetch(store, &info, cache)
+    }
     /// cache.nixos.org plus the lock's private cache (if any).
     /// `ENEWALD_SUBSTITUTERS="URL..."` (else `/etc/enewald/substituters`)
     /// replaces the lock's cache URL (its keys stay trusted): a machine that can't open the lock's `file://` cache

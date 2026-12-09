@@ -169,10 +169,11 @@ async fn import_helper(
             store_name(f.as_bytes())?
         }
     };
-    if std::fs::symlink_metadata(store.real(&path)).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+    let real = store.readable(&path)?;
+    if std::fs::symlink_metadata(&real).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
         return Err(err(format!("{}: importing a symlink is ill-defined", path.display())));
     }
-    let tree = read_filtered(&co, &store.real(&path), filter).await?;
+    let tree = read_filtered(&co, &real, filter).await?;
     let out = store.add_tree(&name, &tree, recursive, expected).map_err(store_err)?;
     Ok(NixString::new_context_from(NixContextElement::Plain(out.clone()).into(), out).into())
 }
@@ -728,7 +729,7 @@ pub mod store_builtins {
         };
         let s = p.to_string_lossy().to_string();
         let (sp, _) = StorePath::from_absolute_path_full(&s).map_err(|e| err(format!("{s}: not in {STORE_DIR}: {e}")))?;
-        if !state.store.real(&p).exists() {
+        if !state.store.readable(&p)?.exists() {
             return Err(ErrorKind::IO { path: Some(p), error: Rc::new(std::io::ErrorKind::NotFound.into()) });
         }
         Ok(NixString::new_context_from(NixContextElement::Plain(sp.to_absolute_path()).into(), s.as_str()).into())

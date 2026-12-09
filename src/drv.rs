@@ -38,6 +38,10 @@ pub struct Drv {
 pub type Graph = BTreeMap<String, Drv>;
 
 pub fn parse(text: &str) -> Result<Drv> {
+    parse_with(text, false)
+}
+
+pub fn parse_with(text: &str, strict: bool) -> Result<Drv> {
     let mut p = Parser { s: text.as_bytes(), i: 0 };
     p.lit("Derive(")?;
     let mut outputs = BTreeMap::new();
@@ -70,6 +74,7 @@ pub fn parse(text: &str) -> Result<Drv> {
         let mut outs = BTreeSet::new();
         let dynamic = p.peek() == Some(b'(');
         if dynamic {
+            if strict { bail!("strict builds do not support dynamic derivations"); }
             p.lit("(")?;
         }
         p.list(|p| {
@@ -129,6 +134,10 @@ pub fn read(path: &str) -> Result<Drv> {
 
 /// The derivations reachable from `roots` through input derivations.
 pub fn load_graph<'a>(roots: impl IntoIterator<Item = &'a str>) -> Result<Graph> {
+    load_graph_with(roots, read)
+}
+
+pub fn load_graph_with<'a>(roots: impl IntoIterator<Item = &'a str>, read: impl Fn(&str) -> Result<Drv>) -> Result<Graph> {
     let mut g = Graph::new();
     let mut todo: VecDeque<String> = roots.into_iter().map(str::to_string).collect();
     while let Some(p) = todo.pop_front() {
