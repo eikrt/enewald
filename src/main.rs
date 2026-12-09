@@ -1,9 +1,12 @@
 mod abi;
+mod boot;
 mod bridge;
 mod cache;
 mod claims;
+mod data;
 mod drv;
 mod exec;
+mod gpt;
 mod graft;
 mod install;
 mod install_prompt;
@@ -18,6 +21,7 @@ mod repro;
 mod builder;
 mod seeds;
 mod store;
+mod uki;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
@@ -240,6 +244,19 @@ enum Cmd {
         #[arg(long)]
         plain: bool,
     },
+    /// Manage UEFI boot targets (enewaldOS FreeBSD and enewaldOS Linux),
+    /// one-time trials (`BootNext`), confirmed defaults (`BootOrder`), and
+    /// atomic Linux generation staging.
+    Boot {
+        #[command(subcommand)]
+        op: BootOp,
+    },
+    /// Deliberately export or import user files between FreeBSD and Linux
+    /// targets with ownership and digest verification.
+    Data {
+        #[command(subcommand)]
+        op: DataOp,
+    },
     /// Serve the native store to users who can't write it (run as its owner):
     /// they realise, substitute and add evaluated derivations through it.
     Daemon {
@@ -458,6 +475,280 @@ fn split_config(path: &Path) -> Result<(PathBuf, String)> {
 }
 
 #[derive(Subcommand)]
+enum BootOp {
+    /// Show available targets and generations, the running system, the default,
+    /// and any pending one-time boot.
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Schedule a one-time boot (`BootNext`) for Linux or FreeBSD, or cancel it
+    /// with `--clear`.
+    Next {
+        /// Target to schedule: `linux` or `freebsd` (omit with `--clear`).
+        target: Option<String>,
+        /// Select a specific retained Linux generation.
+        #[arg(long)]
+        generation: Option<u32>,
+        /// Cancel any scheduled one-time boot (`BootNext`).
+        #[arg(long, conflicts_with_all = ["target", "generation"])]
+        clear: bool,
+        /// Optional ESP mount path to verify the Linux UKI exists before scheduling.
+        #[arg(long)]
+        esp: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Put the confirmed FreeBSD or Linux entry first in the regular firmware
+    /// boot order (`BootOrder`).
+    Default {
+        /// Confirmed target: `freebsd` or `linux`.
+        target: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Confirm the currently running target and generation after verifying login
+    /// and networking, enabling it as a valid default and updating recovery state.
+    Confirm {
+        #[arg(long)]
+        esp: Option<PathBuf>,
+        #[arg(long)]
+        esp_disk: Option<PathBuf>,
+        #[arg(long)]
+        esp_part: Option<u32>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Register or update a named UEFI boot entry from a disk's GPT ESP.
+    Register {
+        /// Target: `freebsd` or `linux`.
+        target: String,
+        /// Block device or raw GPT disk image containing the ESP.
+        #[arg(long)]
+        disk: PathBuf,
+        #[arg(long)]
+        generation: Option<u32>,
+        #[arg(long)]
+        label: Option<String>,
+        #[arg(long)]
+        esp_part: Option<u32>,
+        #[arg(long)]
+        efi_path: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Stage a Linux generation safely and atomically onto an ESP (verify
+    /// manifest & closure, pin store paths, flush + read-back UKI, register
+    /// firmware entry, optionally set `BootNext`).
+    Stage {
+        /// System store path (`/nix/store/...-linux-system-...`).
+        system: String,
+        #[arg(long, default_value = "/")]
+        root: PathBuf,
+        #[arg(long, default_value = "/boot/efi")]
+        esp: PathBuf,
+        #[arg(long)]
+        esp_disk: Option<PathBuf>,
+        #[arg(long)]
+        esp_part: Option<u32>,
+        #[arg(long)]
+        root_partuuid: String,
+        #[arg(long, default_value = "ttyAMA0")]
+        console: String,
+        #[arg(long)]
+        boot_next: bool,
+        #[arg(long)]
+        confirm_initial: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Prune old Linux generations and UKIs while retaining running, default,
+    /// pending (`BootNext`), and last confirmed recovery generations.
+    Gc {
+        #[arg(long, default_value_t = 3)]
+        keep: usize,
+        #[arg(long, short = 'n')]
+        dry_run: bool,
+        #[arg(long, default_value = "/")]
+        root: PathBuf,
+        #[arg(long, default_value = "/boot/efi")]
+        esp: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum DataOp {
+    /// Export selected user files into a verified archive for transfer to the other OS.
+    Export {
+        #[arg(long)]
+        user: String,
+        #[arg(long, short = 'o')]
+        out: PathBuf,
+        #[arg(long)]
+        base: Option<PathBuf>,
+        #[arg(long, default_value = "/etc/passwd")]
+        passwd: PathBuf,
+        #[arg(long)]
+        no_check_ownership: bool,
+        paths: Vec<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Import a verified user data archive, checking target account UID/GID and SHA-256 digests.
+    Import {
+        #[arg(long)]
+        archive: PathBuf,
+        #[arg(long)]
+        dest: PathBuf,
+        #[arg(long)]
+        user: String,
+        #[arg(long, default_value = "/etc/passwd")]
+        passwd: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+fn boot_cmd(op: BootOp) -> Result<()> {
+    match op {
+        BootOp::List { json } => boot::list(json),
+        BootOp::Next { target, generation, clear, esp, json } => {
+            if clear {
+                boot::next_clear(json)
+            } else {
+                let t = target.as_deref().context("usage: enewald boot next <linux|freebsd> [--generation N] | --clear")?;
+                boot::next_target(boot::Target::parse(t)?, generation, esp.as_deref(), json)
+            }
+        }
+        BootOp::Default { target, json } => boot::set_default(boot::Target::parse(&target)?, json),
+        BootOp::Confirm { esp, esp_disk, esp_part, json } => {
+            boot::confirm_running(esp.as_deref(), esp_disk.as_deref(), esp_part, json)
+        }
+        BootOp::Register { target, disk, generation, label, esp_part, efi_path, json } => boot::register_cmd(
+            boot::Target::parse(&target)?,
+            &disk,
+            generation,
+            label.as_deref(),
+            esp_part,
+            efi_path.as_deref(),
+            json,
+        ),
+        BootOp::Stage { system, root, esp, esp_disk, esp_part, root_partuuid, console, boot_next, confirm_initial, json } => {
+            let r = boot::stage_linux_generation(&boot::StageOpts {
+                root: &root,
+                system: &system,
+                esp_mount: &esp,
+                esp_disk: esp_disk.as_deref(),
+                esp_part,
+                root_partuuid: &root_partuuid,
+                console: &console,
+                set_boot_next: boot_next,
+                confirm_initial,
+            })?;
+            if json {
+                println!(
+                    "{}",
+                    json!({
+                        "generation": r.generation,
+                        "uki": r.uki_path,
+                        "sha256": r.uki_sha256,
+                        "bootNum": r.boot_num.map(|n| format!("{n:04X}")),
+                        "bootNextSet": r.boot_next_set,
+                    })
+                );
+            } else {
+                println!(
+                    "staged Linux generation {}: {} (sha256 {})",
+                    r.generation,
+                    r.uki_path.display(),
+                    &r.uki_sha256[..16]
+                );
+            }
+            Ok(())
+        }
+        BootOp::Gc { keep, dry_run, root, esp, json } => {
+            let dropped = boot::gc_linux_generations(&root, &esp, keep, dry_run)?;
+            if json {
+                println!("{}", json!({ "dryRun": dry_run, "droppedGenerations": dropped }));
+            } else if dropped.is_empty() {
+                println!("enewald boot gc: no generations to drop");
+            } else {
+                let verb = if dry_run { "would drop" } else { "dropped" };
+                let list: Vec<String> = dropped.iter().map(|n| n.to_string()).collect();
+                println!("enewald boot gc: {verb} generations {}", list.join(", "));
+            }
+            Ok(())
+        }
+    }
+}
+
+fn data_cmd(op: DataOp) -> Result<()> {
+    match op {
+        DataOp::Export { user, out, base, passwd, no_check_ownership, paths, json } => {
+            if paths.is_empty() {
+                bail!("enewald data export requires at least one file or directory path");
+            }
+            let acct = data::lookup_account(&passwd, &user)?;
+            let base_dir = base.unwrap_or_else(|| PathBuf::from(format!("/home/{user}")));
+            let rep = data::export(&acct, &base_dir, &paths, &out, !no_check_ownership)?;
+            if json {
+                println!(
+                    "{}",
+                    json!({
+                        "archive": out,
+                        "user": rep.account.name,
+                        "uid": rep.account.uid,
+                        "gid": rep.account.gid,
+                        "files": rep.files,
+                        "skipped": rep.skipped,
+                    })
+                );
+            } else {
+                println!(
+                    "exported {} files for {} ({}:{}) to {} ({} skipped)",
+                    rep.files,
+                    rep.account.name,
+                    rep.account.uid,
+                    rep.account.gid,
+                    out.display(),
+                    rep.skipped.len()
+                );
+            }
+            Ok(())
+        }
+        DataOp::Import { archive, dest, user, passwd, json } => {
+            let acct = data::lookup_account(&passwd, &user)?;
+            let rep = data::import(&archive, &dest, &acct)?;
+            if json {
+                println!(
+                    "{}",
+                    json!({
+                        "archive": archive,
+                        "dest": dest,
+                        "user": rep.account.name,
+                        "uid": rep.account.uid,
+                        "gid": rep.account.gid,
+                        "files": rep.files,
+                    })
+                );
+            } else {
+                println!(
+                    "imported {} verified files for {} ({}:{}) into {}",
+                    rep.files,
+                    rep.account.name,
+                    rep.account.uid,
+                    rep.account.gid,
+                    dest.display()
+                );
+            }
+            Ok(())
+        }
+    }
+}
+
+#[derive(Subcommand)]
 enum NativeOp {
     /// Fetch store paths and their closures from the binary caches
     /// (cache.nixos.org and the lock's cache).
@@ -586,6 +877,8 @@ fn run() -> Result<()> {
         Cmd::Install { answers, template, out, disk, yes, dry_run, save, json, plain } => {
             install_cmd(InstallOpts { answers, template, out, disk, yes, dry_run, save, json, plain })
         }
+        Cmd::Boot { op } => boot_cmd(op),
+        Cmd::Data { op } => data_cmd(op),
         Cmd::Builder { json } => builder::status(json),
         Cmd::CacheInit { dir, url, key_name, on_builder } => cache_init(dir, url, &key_name, on_builder.as_deref()),
         Cmd::Native { store_root, op } => native_op(store_root, op),
@@ -1362,7 +1655,21 @@ fn switch_local(mut common: Common, boot: bool, root: Option<PathBuf>) -> Result
     }
     let json = common.json;
     let sys = system(common, false, Some(switch_build_opts()))?.context("the config has no `image`")?.out_path;
-    let act = store.real(&sys).join("bin/enewald-activate");
+    let sys_real = store.real(&sys);
+    // Keep live activation scoped to the running kernel's target.
+    if root.is_none()
+        && let Ok(mbytes) = std::fs::read(sys_real.join("manifest.json"))
+        && let Ok(m) = serde_json::from_slice::<Json>(&mbytes)
+        && let Some(target_os) = m["os"].as_str()
+    {
+        let running_os = std::env::consts::OS;
+        if target_os != running_os {
+            bail!(
+                "cannot live-activate a {target_os} system on a running {running_os} kernel; stage it onto its own root (`enewald switch --root <dir> ...` or via the installer) and select it with `enewald boot next {target_os}`"
+            );
+        }
+    }
+    let act = sys_real.join("bin/enewald-activate");
     if !act.exists() {
         bail!("{sys} is not an enewaldOS system (no bin/enewald-activate)");
     }
@@ -1570,6 +1877,10 @@ fn switch(common: Common, host: &str, port: Option<u16>, identity: Option<PathBu
     if Path::new(&sys).join("builder.json").exists() {
         return switch_builder(common, build, &sys, host, port, identity, boot);
     }
+    let target_os = std::fs::read(Path::new(&sys).join("manifest.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Json>(&b).ok())
+        .and_then(|m| m["os"].as_str().map(str::to_string));
     // ssh: -p/-i, BatchMode, plus ENEWALD_SSH_OPTS (e.g. host key options)
     let ssh = |remote_cmd: &str| -> Command {
         let mut c = Command::new("ssh");
@@ -1586,6 +1897,17 @@ fn switch(common: Common, host: &str, port: Option<u16>, identity: Option<PathBu
         c.arg(host).arg(remote_cmd);
         c
     };
+    if let Some(target_os) = &target_os {
+        let u = ssh("uname -s").output().context("ssh (uname -s)")?;
+        if u.status.success() {
+            let remote_os = String::from_utf8_lossy(&u.stdout).trim().to_ascii_lowercase();
+            if !remote_os.is_empty() && remote_os != *target_os {
+                bail!(
+                    "cannot live-activate a {target_os} system on {host} (running {remote_os}); stage it on its own {target_os} root and select it with `enewald boot next {target_os}`"
+                );
+            }
+        }
+    }
     let closure: Vec<String> = if let Some(store) = native::active() {
         native::cache::topo(&store, &store.closure([sys.as_str()])?.into_iter().collect::<Vec<_>>())?
     } else {
@@ -2333,6 +2655,10 @@ fn system(common: Common, lua_only: bool, build: Option<BuildOpts>) -> Result<Op
     }
 
     if common.json {
+        let manifest = image
+            .as_ref()
+            .and_then(|i| std::fs::read(Path::new(&i.out_path).join("manifest.json")).ok())
+            .and_then(|b| serde_json::from_slice::<Json>(&b).ok());
         let pkgs: Map<String, Json> = drvs
             .iter()
             .map(|(n, d)| (n.clone(), json!({ "name": d.name, "drvPath": d.drv_path, "outPath": d.out_path, "flags": d.flags, "upstream": d.is_upstream(),
@@ -2341,7 +2667,7 @@ fn system(common: Common, lua_only: bool, build: Option<BuildOpts>) -> Result<Op
         println!(
             "{}",
             json!({ "flags": ev.flags, "origins": ev.origins, "modules": ev.modules, "packages": pkgs, "replace": repl_report, "graft": graft_report,
-                    "image": image.as_ref().map(|i| json!({ "drvPath": i.drv_path, "outPath": i.out_path })),
+                    "image": image.as_ref().map(|i| json!({ "drvPath": i.drv_path, "outPath": i.out_path, "manifest": manifest })),
                     "platform": plat, "status": status,
                     "inputs": ev.inputs, "inputHash": ev.input_hash(), "outputs": outputs,
                     "plan": plan.map(|p| json!({ "builds": p.builds, "fetches": p.fetches,

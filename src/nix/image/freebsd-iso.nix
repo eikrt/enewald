@@ -60,6 +60,9 @@ let
   ssh = image.ssh or false;
   persist = image.persist or false;
   installer = image.installer or true;
+  growRoot = image.grow_root or true;
+  espSizeMiB = image.esp_size or 640;
+  dataMount = image.data_mount or null;
   # image.config: the config's own tree (std.source(".") at the config root),
   # with the entry file and --set values the host added (main.rs:
   # `own_config`). The system carries it, enewald-config-sync keeps an
@@ -376,6 +379,8 @@ let
     + lib.optionalString hasVnet "device epair\ndevice if_bridge\n"
     # a firewall on a vnet jail: pf on the host, on the jail's bridge port
     + lib.optionalString hasJailFirewall "device pf\n"
+    # opt-in shared data mount (ext2/ext4 with matching POSIX UID/GID semantics)
+    + lib.optionalString (dataMount != null) "options EXT2FS\n"
     # linux64.ko doesn't link with CTF: after ctfconvert, the Linux-hosted lld
     # 21.1.8 leaves 8 section symbols of the `ld -r` output (.rodata,
     # set_sdt_*, ...) undefined; the same lld built for darwin doesn't.
@@ -775,15 +780,29 @@ let
         fsck_ffs -p /dev/ufs/${rootLabel} || echo "enewald: fsck of the root failed"
         mount -u -o rw / && echo "enewald: installed system; the root is writable"
         # A disk image is smaller than its disk: fix the GPT backup header and
-        # grow the root partition and filesystem to fill the disk.
-        set -- $(glabel status -s 2>/dev/null | grep "ufs/${rootLabel} ")
-        if [ -n "''${3:-}" ]; then
-          disk=''${3%p*}; idx=''${3##*p}
-          gpart recover $disk >/dev/null 2>&1 || true
-          if gpart resize -i $idx $disk >/dev/null 2>&1 && growfs -y /dev/ufs/${rootLabel} >/dev/null 2>&1; then
-            echo "enewald: grew the root to fill $disk"
+        # grow the root partition and filesystem to fill the disk unless
+        # automatic growth is disabled (e.g. single-disk dual-boot layout).
+        ${lib.optionalString growRoot ''
+        if [ ! -e /enewald-no-grow ]; then
+          set -- $(glabel status -s 2>/dev/null | grep "ufs/${rootLabel} ")
+          if [ -n "''${3:-}" ]; then
+            disk=''${3%p*}; idx=''${3##*p}
+            gpart recover $disk >/dev/null 2>&1 || true
+            if gpart resize -i $idx $disk >/dev/null 2>&1 && growfs -y /dev/ufs/${rootLabel} >/dev/null 2>&1; then
+              echo "enewald: grew the root to fill $disk"
+            fi
           fi
         fi
+        ''}
+        ${lib.optionalString (dataMount != null) ''
+        mkdir -p ${lib.escapeShellArg dataMount.path}
+        for dm in /dev/ext2fs/${dataMount.label} /dev/gpt/${dataMount.label}; do
+          if [ -e "$dm" ]; then
+            mount -t ext2fs -o rw "$dm" ${lib.escapeShellArg dataMount.path} && \
+              echo "enewald: mounted shared data $dm on ${dataMount.path}" && break
+          fi
+        done
+        ''}
         rm -f /var/run/*.pid /var/run/dhcpcd/pid 2>/dev/null
         # the swap partition enewald-install --swap made, if any
         if [ -e /dev/gpt/enewald-swap ] && swapon /dev/gpt/enewald-swap >/dev/null 2>&1; then
@@ -1938,6 +1957,7 @@ List disks with sysctl kern.disks. To install, run enewald-install <disk> and co
     mount -t tmpfs -o size=1m tmpfs /system
     ln -s "$g/$n" /system/current
     echo "$n" > /system/generation
+    echo "freebsd" > /system/target
     echo "enewaldOS: generation $n ($(cd $g/$n && pwd -P))"
     exec "$g/$n/init" "$@"
   '';
@@ -1963,11 +1983,19 @@ List disks with sysctl kern.disks. To install, run enewald-install <disk> and co
     # N/M <what>` here, and enewald's `@@ plan|fetched|build|built ...`.
     set -eu
     PATH=/sbin:/bin:/usr/sbin:/usr/bin; export PATH
-    yes=""; swap=""; progress=""
+    yes=""; swap=""; progress=""; esp_size="${toString espSizeMiB}m"; freebsd_size=""; linux_size=""; data_size=""
     while :; do
       case "''${1:-}" in
         -y) yes=1; shift ;;
         --progress) progress=1; ENEWALD_PROGRESS=1; export ENEWALD_PROGRESS; shift ;;
+        --esp-size)
+          esp_size=''${2:?enewald-install: --esp-size needs a size (e.g. 256M)}; shift 2 ;;
+        --freebsd-size)
+          freebsd_size=''${2:?enewald-install: --freebsd-size needs a size (e.g. 16G)}; shift 2 ;;
+        --linux-size)
+          linux_size=''${2:?enewald-install: --linux-size needs a size (e.g. 16G)}; shift 2 ;;
+        --data-size)
+          data_size=''${2:?enewald-install: --data-size needs a size (e.g. 8G)}; shift 2 ;;
         --swap)
           swap=''${2:?enewald-install: --swap needs a size (e.g. 4G)}; shift 2
           case $swap in [!1-9]*|*[!0-9KMGT]*|*[KMGT]?*) echo "enewald-install: --swap $swap: a size like 4G" >&2; exit 2 ;; esac ;;
@@ -2007,13 +2035,23 @@ List disks with sysctl kern.disks. To install, run enewald-install <disk> and co
     step 1 "partitioning $dev"
     gpart destroy -F $dev >/dev/null 2>&1 || true
     gpart create -s gpt $dev >/dev/null
-    gpart add -t efi -s 64m -l enewald-efi $dev >/dev/null
+    gpart add -t efi -s "$esp_size" -l enewald-efi $dev >/dev/null
     rootp=''${dev}p2
     if [ -n "$swap" ]; then
       gpart add -t freebsd-swap -s $swap -l enewald-swap $dev >/dev/null
       rootp=''${dev}p3
     fi
-    gpart add -t freebsd-ufs -l enewald-root $dev >/dev/null
+    if [ -n "$freebsd_size" ]; then
+      gpart add -t freebsd-ufs -s "$freebsd_size" -l enewald-root $dev >/dev/null
+    else
+      gpart add -t freebsd-ufs -l enewald-root $dev >/dev/null
+    fi
+    if [ -n "$linux_size" ]; then
+      gpart add -t linux-data -s "$linux_size" -l enewald-linux $dev >/dev/null
+    fi
+    if [ -n "$data_size" ]; then
+      gpart add -t linux-data -s "$data_size" -l ENEWALD_SHARED $dev >/dev/null
+    fi
     newfs_msdos -L EFISYS ''${dev}p1 >/dev/null
     newfs -U -L ${rootLabel} $rootp >/dev/null
     # swap at once: evaluating the config takes several GB
@@ -2047,6 +2085,9 @@ List disks with sysctl kern.disks. To install, run enewald-install <disk> and co
     # replaces it with the new system's)
     cp "$sys/loader.conf" /mnt/boot/loader.conf
     touch /mnt/enewald-installed
+    if [ -n "$freebsd_size" ] || [ -n "$linux_size" ] || [ -n "$data_size" ]; then
+      touch /mnt/enewald-no-grow
+    fi
     if [ -z "$cfg" ]; then
       step 3 "making the booted system generation 1"
       cp -RP /libexec/. /mnt/libexec/
@@ -2117,6 +2158,22 @@ List disks with sysctl kern.disks. To install, run enewald-install <disk> and co
     ++ map (d: { link = "${d}/passwd"; to = "@out@/bin/enewald-passwd"; }) [ "bin" "usr/bin" ]
     ++ [
       { file = "enewald-stage1"; text = installedStage1; exec = true; subst = true; }
+      { file = "etc/enewald/target"; text = "freebsd\n"; }
+      { file = "manifest.json"; text = builtins.toJSON {
+          version = 1;
+          backend = "freebsd";
+          target = hp.config;
+          system = "${hp.parsed.cpu.name}-freebsd";
+          arch = hp.parsed.cpu.name;
+          os = "freebsd";
+          libc = hp.libc;
+          inherit init name hostname;
+          bootArtifacts = {
+            type = "freebsd-loader";
+            loader = "EFI/BOOT/BOOT${efiArch}.EFI";
+            kernel = "kernel/kernel";
+          };
+        } + "\n"; }
       { file = "sbin/poweroff"; text = "#!/bin/sh\nexec /sbin/halt -p \"$@\"\n"; exec = true; }
       { link = "bin/poweroff"; to = "/sbin/poweroff"; }
       # the kernel (copied onto the ISO's /boot/gen-N/: the loader reads real files)
@@ -2247,7 +2304,7 @@ List disks with sysctl kern.disks. To install, run enewald-install <disk> and co
     fw=''${QEMU_EFI:-$share/${vm.code}}
     [ -r "$fw" ] || { echo "UEFI firmware not found: $fw (set QEMU_EFI)" >&2; exit 1; }
     set -- -drive "if=pflash,format=raw,unit=0,readonly=on,file=$fw" "$@"
-    ${lib.optionalString (vm.vars != null) ''
+    ${if vm.vars != null then ''
       # writable UEFI variable store, kept per user and arch
       vars=''${ENEWALD_EFI_VARS:-''${XDG_CACHE_HOME:-$HOME/.cache}/enewald/efi-vars-${vm.qemu}.fd}
       if [ ! -e "$vars" ]; then
@@ -2258,7 +2315,22 @@ List disks with sysctl kern.disks. To install, run enewald-install <disk> and co
         chmod u+w "$vars"
       fi
       set -- -drive "if=pflash,format=raw,unit=1,file=$vars" "$@"
+    '' else ''
+      # Optional persistent UEFI variable store (set ENEWALD_EFI_VARS=<file>)
+      if [ -n "''${ENEWALD_EFI_VARS:-}" ]; then
+        if [ ! -e "$ENEWALD_EFI_VARS" ]; then
+          template=''${QEMU_EFI_VARS:-$share/edk2-arm-vars.fd}
+          [ -r "$template" ] || { echo "UEFI variables template not found: $template (set QEMU_EFI_VARS)" >&2; exit 1; }
+          mkdir -p "$(dirname "$ENEWALD_EFI_VARS")"
+          cp "$template" "$ENEWALD_EFI_VARS"
+          chmod u+w "$ENEWALD_EFI_VARS"
+        fi
+        set -- -drive "if=pflash,format=raw,unit=1,file=$ENEWALD_EFI_VARS" "$@"
+      fi
     ''}
+    if [ -n "''${ENEWALD_LINUX_DISK:-}" ]; then
+      set -- -drive "if=none,id=linuxhd,format=raw,file=$ENEWALD_LINUX_DISK" -device virtio-blk-pci,drive=linuxhd "$@"
+    fi
     accel="-accel tcg -cpu ${vm.cpu}"
     case "$(uname -s)-$(uname -m)" in
     ${lib.concatStrings (lib.mapAttrsToList (k: a: ''
@@ -2395,8 +2467,8 @@ List disks with sysctl kern.disks. To install, run enewald-install <disk> and co
       find . -printf '%p %y\n' | sed -e 's/ d$/ type=dir/' -e 's/ f$/ type=file/' -e 's/ l$/ type=link/'; }) > root.mtree
     size=$(( $(du -sm root | cut -f1) * 5 / 4 + 256 ))
     makefs -t ffs -F root.mtree -s ''${size}m -o version=2,softupdates=1,label=${rootLabel} root.ufs root
-    # the EFI system partition
-    truncate -s 64M esp.img
+    # the EFI system partition (reserve room for FreeBSD loader + Linux UKIs)
+    truncate -s ${toString espSizeMiB}M esp.img
     mkfs.vfat -n EFISYS esp.img >/dev/null
     mmd -i esp.img ::/EFI ::/EFI/BOOT
     mcopy -i esp.img "$efi" ::/EFI/BOOT/BOOT${efiArch}.EFI
@@ -2405,6 +2477,29 @@ List disks with sysctl kern.disks. To install, run enewald-install <disk> and co
     mkimg -s gpt -p efi/enewald-efi:=esp.img -p freebsd-ufs/enewald-root:=root.ufs -o $out/${diskName}
     cp ${bp.writeScript "run-enewald-vm" (runnerFor diskMedia)} $out/bin/run-enewald-vm
     echo "${diskName}" > $out/disk-name
+    cp ${closure}/store-paths $out/closure.txt
+    cat > $out/manifest.json <<'EOF'
+${builtins.toJSON {
+  version = 1;
+  backend = "freebsd";
+  target = hp.config;
+  system = "${hp.parsed.cpu.name}-freebsd";
+  arch = hp.parsed.cpu.name;
+  os = "freebsd";
+  libc = hp.libc;
+  inherit init name hostname;
+  disk = diskName;
+  generation = defaultN;
+  generations = map (g: { inherit (g) n; system = "${g.system}"; bootDir = "/boot/${genName g}"; }) generations;
+  closure = { file = "closure.txt"; };
+  bootArtifacts = {
+    type = "freebsd-loader";
+    espMiB = espSizeMiB;
+    loader = "EFI/BOOT/BOOT${efiArch}.EFI";
+    bootDir = "/boot/${genName defaultGen}";
+  };
+}}
+EOF
   '';
 in
 if (image.type or "iso") == "disk" then diskImage else

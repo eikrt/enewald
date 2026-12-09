@@ -1317,3 +1317,75 @@ return std.freebsdComponent({
         json!("m4")
     );
 }
+
+#[test]
+fn installed_linux_backend_validates_target_and_rejects_freebsd_only_options() {
+    let run = |platform: &str, image: &str| {
+        let cfg = format!(
+            r#"return std.system {{
+              platform = {platform},
+              options = {{}},
+              packages = function() return {{ hello = nixpkgs.hello }} end,
+              image = {image},
+            }}"#
+        );
+        eval(&[("config", &cfg)])
+    };
+
+    // Valid installed Linux target on aarch64-linux.
+    let ok = run(
+        r#"{ system = "aarch64-linux" }"#,
+        r#"{ backend = "linux", type = "disk", init = "openrc", network = "dhcp", ssh = true,
+             esp_size = 256, grow_root = false, data_mount = { path = "/srv/shared", label = "ENEWALD_SHARED" } }"#,
+    )
+    .unwrap();
+    assert_eq!(ok.spec["image"]["backend"], json!("linux"));
+    assert_eq!(ok.spec["image"]["esp_size"], json!(256));
+    assert_eq!(ok.spec["image"]["data_mount"]["path"], json!("/srv/shared"));
+
+    // Target validation: Linux backend requires a Linux aarch64 target and disk image.
+    assert!(err(run(
+        r#"{ system = "aarch64-linux", cross = "aarch64-freebsd" }"#,
+        r#"{ backend = "linux", type = "disk" }"#,
+    ))
+    .contains("requires a Linux target"));
+    assert!(err(run(
+        r#"{ system = "x86_64-linux" }"#,
+        r#"{ backend = "linux", type = "disk" }"#,
+    ))
+    .contains("targets aarch64-linux"));
+    assert!(err(run(
+        r#"{ system = "aarch64-linux" }"#,
+        r#"{ backend = "linux", type = "iso" }"#,
+    ))
+    .contains("requires image.type = \"disk\""));
+
+    // FreeBSD-only options are explicitly reported when used on Linux.
+    assert!(err(run(
+        r#"{ system = "aarch64-linux" }"#,
+        r#"{ backend = "linux", type = "disk", jails = { web = {} } }"#,
+    ))
+    .contains("image.jails is FreeBSD-only"));
+    assert!(err(run(
+        r#"{ system = "aarch64-linux" }"#,
+        r#"{ backend = "linux", type = "disk", linux = { packages = {} } }"#,
+    ))
+    .contains("image.linux (FreeBSD Linuxulator) is FreeBSD-only"));
+    assert!(err(run(
+        r#"{ system = "aarch64-linux" }"#,
+        r#"{ backend = "linux", type = "disk", loader_conf = "boot_verbose=\"YES\"" }"#,
+    ))
+    .contains("image.loader_conf is FreeBSD-only"));
+    assert!(err(run(
+        r#"{ system = "aarch64-linux" }"#,
+        r#"{ backend = "linux", type = "disk", services = { syslogd = true } }"#,
+    ))
+    .contains("image.services.syslogd is FreeBSD-only"));
+
+    // Explicit FreeBSD backend rejects Linux target.
+    assert!(err(run(
+        r#"{ system = "aarch64-linux" }"#,
+        r#"{ backend = "freebsd", type = "disk" }"#,
+    ))
+    .contains("requires a FreeBSD target"));
+}

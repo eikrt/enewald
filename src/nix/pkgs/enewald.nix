@@ -33,8 +33,10 @@ rustPlatform.buildRustPackage {
   preBuild = ''
     export RUSTFLAGS="''${RUSTFLAGS:+$RUSTFLAGS }--remap-path-prefix=$NIX_BUILD_TOP=/build"
   '';
-  # The tests that need Nix or a builder are #[ignore]d; the rest are pure.
+  # The tests that need Nix or a builder are #[ignore]d; the rest are pure
+  # (generated_configs_evaluate reads the locked recipes path from the host store and runs git).
   doCheck = true;
+  checkFlags = [ "--skip=install::tests::generated_configs_evaluate" ];
   meta = {
     description = "Source-based, purely functional OS tooling";
     # enewald itself is MIT; the bundled enewald-eval subprocess links Snix (GPL-3.0-only).

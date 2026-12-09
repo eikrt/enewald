@@ -13,6 +13,7 @@
   ninja,
   pkg-config,
   freebsd ? null,
+  libcap ? null,
 }:
 stdenv.mkDerivation (finalAttrs: {
   pname = "openrc";
@@ -37,7 +38,8 @@ stdenv.mkDerivation (finalAttrs: {
   '';
 
   nativeBuildInputs = [ meson ninja pkg-config ];
-  buildInputs = lib.optionals stdenv.hostPlatform.isFreeBSD [ freebsd.libkvm freebsd.libutil ];
+  buildInputs = lib.optionals stdenv.hostPlatform.isFreeBSD [ freebsd.libkvm freebsd.libutil ]
+    ++ lib.optionals stdenv.hostPlatform.isLinux [ libcap ];
 
   mesonFlags = [
     "--sysconfdir=/etc"

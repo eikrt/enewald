@@ -819,7 +819,7 @@ fn child(spec: &Json, network: bool) -> Result<()> {
     check(unsafe { libc::chroot(cstr(&root).as_ptr()) }, || "chroot".into())?;
     check(unsafe { libc::chdir(cstr("/build").as_ptr()) }, || "chdir /build".into())?;
 
-    exec_builder(&spec)
+    exec_builder(&spec).map(|_| ())
 }
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]

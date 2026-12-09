@@ -279,7 +279,11 @@ let
               extraNativeBuildInputs = attrs.nativeBuildInputs;
               buildInputs = fbsd.compatIfNeeded ++ attrs.buildInputs;
               noLibc = opts.noLibc or false;
-              alwaysKeepStatic = opts.keepStatic or false;
+              alwaysKeepStatic = opts.keepStatic or true;
+              makeFlags = [ "STRIP=-s" "BINMODE=555" ]
+                ++ lib.optional (path == "sbin/ifconfig") "MK_PIE=no"
+                ++ lib.optionals (path == "usr.sbin/syslogd") [ "MK_FTP=no" "MK_LPR=no" "MK_PPP=no" ]
+                ++ (attrs.makeFlags or [ ]);
             }
             // lib.optionalAttrs (opts ? outputs) { inherit (opts) outputs; }
             // lib.optionalAttrs (opts.skipIncludes or false) { skipIncludesPhase = true; }
@@ -455,9 +459,24 @@ else if phase == "packages" then
 else if phase == "image" then
   let
     img = s.image or (throw "enewald: the config has no `image`");
-    linux = (img.kernel or "GENERIC") == "linux";
+    installedLinux = (img.backend or null) == "linux";
+    linux = !installedLinux && (img.kernel or "GENERIC") == "linux";
     linuxBuilder = ourNix (if img.type == "selfhost" then "selfhost.nix" else "linux-builder.nix");
-    result = if linux then import linuxBuilder {
+    imagePackages = lib.mapAttrs (_: r: graft (mkPkgIn pkgs r)) s.packages
+      # image.enewald: "locked" is the binary pinned in enewald.lock, which
+      # the host made valid and checked (main.rs: resolve_locked_seed)
+      // lib.optionalAttrs (img ? enewald) {
+        enewald =
+          if s.packages ? enewald then throw "enewald: image.enewald and packages.enewald: give enewald one way"
+          else if img.enewald == "locked" then { outPath = builtins.storePath (img.enewaldPath or (throw "enewald: image.enewald = \"locked\" but no binary was resolved")); }
+          else graft (mkPkgIn pkgs img.enewald.__pkg);
+      };
+    result = if installedLinux then import (ourNix "linux-installed.nix") {
+      inherit pkgs lib;
+      image = img;
+      priority = s.priority or { };
+      packages = imagePackages;
+    } else if linux then import linuxBuilder {
       inherit pkgs lib enewaldOverlay;
       image = img;
       resolveGuestPkg = guestPkgs: r: mkPkgIn guestPkgs r;
@@ -466,15 +485,7 @@ else if phase == "image" then
       image = img;
       priority = s.priority or { };
       enewaldPkgs = lib.mapAttrs (_: r: graft (mkPkgIn pkgs r)) (s.imagePkgs or { });
-      packages = lib.mapAttrs (_: r: graft (mkPkgIn pkgs r)) s.packages
-        # image.enewald: "locked" is the binary pinned in enewald.lock, which
-        # the host made valid and checked (main.rs: resolve_locked_seed)
-        // lib.optionalAttrs (img ? enewald) {
-          enewald =
-            if s.packages ? enewald then throw "enewald: image.enewald and packages.enewald: give enewald one way"
-            else if img.enewald == "locked" then { outPath = builtins.storePath (img.enewaldPath or (throw "enewald: image.enewald = \"locked\" but no binary was resolved")); }
-            else graft (mkPkgIn pkgs img.enewald.__pkg);
-        };
+      packages = imagePackages;
       # package references inside the image (a jail's packages)
       resolvePkg = r: graft (mkPkgIn pkgs r);
       # image.linux: plain nixpkgs for the same CPU running Linux (native on a

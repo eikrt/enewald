@@ -1,0 +1,48 @@
+-- Shared machine identity for enewaldOS (both FreeBSD and Linux targets):
+-- hostname, declared user (same username, UID, primary GID, password hash, and
+-- SSH public keys on both kernels), and shared service options.
+return std.module {
+  options = {
+    hostname = std.option{ type = std.types.string, default = "enewald" },
+    ssh_key = std.option{ type = std.types.string, default = "",
+      doc = "Public key allowed to log in as root and as the user" },
+    user = std.option{ type = std.types.string, default = "enewald",
+      doc = "Name of the user (in wheel, so it may `su`/`doas`); empty for none" },
+    user_password = std.option{ type = std.types.string,
+      -- `openssl passwd -6 enewald`: a demo password for a local VM. ssh never
+      -- accepts passwords; set your own hash for anything else.
+      default = "$6$enewaldos$MQ5Xh4BiNVpzo1MESgRNKFXean79FbPSs73ffIPTq8wgHv5hWipAgKv4mupXkxaY0w9ra3yq3SbkXcizCOIoC/",
+      doc = "crypt(3) hash of the user's password (e.g. `openssl passwd -6`)" },
+    root_password = std.option{ type = std.types.string, default = "",
+      doc = "crypt(3) hash of root's password; empty: no password (console only)" },
+    web = std.option{ type = std.types.bool, default = false,
+      doc = "Serve /var/www with lighttpd on port 80" },
+    data_mount = std.option{ type = std.types.string, default = "",
+      doc = "Optional shared data mount path (e.g. /srv/shared), mounted by label ENEWALD_SHARED on both targets" },
+  },
+
+  image = function(flags)
+    local keys = flags.ssh_key ~= "" and { flags.ssh_key } or {}
+    return {
+      hostname = flags.hostname,
+      -- as modules/web.lua
+      services = flags.web and { lighttpd = { port = 80, root = "/var/www", listing = true } } or nil,
+      data_mount = flags.data_mount ~= "" and { path = flags.data_mount, label = "ENEWALD_SHARED" } or nil,
+      authorized_keys = keys,
+      root_password = flags.root_password,
+      users = flags.user ~= "" and {
+        [flags.user] = {
+          uid = 1000,
+          groups = { "wheel", "operator", "staff" },
+          description = "enewaldOS user",
+          password = flags.user_password,
+          authorized_keys = keys,
+        },
+      } or {},
+      -- the user may `enewald switch` this machine (doas, no password)
+      switch_users = flags.user ~= "" and { flags.user } or {},
+    }
+  end,
+
+  smokeIgnore = { ["*"] = {} },
+}

@@ -264,6 +264,7 @@ const ENEWALD_NIX: &[(&str, &str)] = &[
     ("openrc.nix", include_str!("pkgs/openrc.nix")),
     ("enewald.nix", include_str!("pkgs/enewald.nix")),
     ("freebsd-iso.nix", include_str!("image/freebsd-iso.nix")),
+    ("linux-installed.nix", include_str!("image/linux-installed.nix")),
     ("linux-builder.nix", include_str!("image/linux-builder.nix")),
     ("selfhost.nix", include_str!("image/selfhost.nix")),
 ];

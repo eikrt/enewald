@@ -658,12 +658,39 @@ end
 
 -- Bootable image description (plain data; the bridge builds it).
 local IMAGE_FIELDS = {
+  backend = { "freebsd", "linux" },
   type = { "iso", "disk", "builder", "selfhost" },
   init = { "openrc" },
   console = { "serial", "efi" },
 }
 local IMAGE_STRINGS = { name = true, hostname = true, motd = true, root_password = true, loader_conf = true,
   data_size = true, timezone = true, keymap = true, locale = true }
+
+local DATA_MOUNT_RESERVED = {
+  [""] = true, bin = true, sbin = true, usr = true, etc = true, nix = true, dev = true,
+  proc = true, sys = true, run = true, tmp = true, boot = true, system = true, lib = true, libexec = true,
+}
+local function check_data_mount(dm, level)
+  if type(dm) ~= "table" then error("std.system: image.data_mount must be a table { path = ..., label = ... }", level) end
+  for k in sorted_pairs(dm) do
+    if k ~= "path" and k ~= "label" and k ~= "fs" then
+      error("std.system: image.data_mount: unknown field '" .. tostring(k) .. "' (path, label, fs)", level)
+    end
+  end
+  if type(dm.path) ~= "string" or not dm.path:match("^/[%w._/-]+$") or dm.path:find("/%.%.?/") or dm.path:find("/%.%.?$") then
+    error("std.system: image.data_mount.path must be an absolute path (e.g. \"/srv/shared\")", level)
+  end
+  local top = dm.path:match("^/([^/]*)")
+  if DATA_MOUNT_RESERVED[top or ""] then
+    error("std.system: image.data_mount.path: /" .. tostring(top) .. " is managed by enewald; mount somewhere else (e.g. /srv/shared or /data)", level)
+  end
+  if type(dm.label) ~= "string" or not dm.label:match("^[A-Za-z0-9_-]+$") or #dm.label > 16 then
+    error("std.system: image.data_mount.label must be 1-16 characters of [A-Za-z0-9_-]", level)
+  end
+  if dm.fs ~= nil and dm.fs ~= "ext2" and dm.fs ~= "ext4" then
+    error("std.system: image.data_mount.fs must be \"ext2\" or \"ext4\"", level)
+  end
+end
 
 local function check_freebsd_kernel(v, level)
   if v == "GENERIC" or v == "freebsd" then return end
@@ -1186,7 +1213,119 @@ local function check_selfhost(img, level)
   end
 end
 
-local function check_image(img, level)
+local function check_linux_installed(img, platform, level)
+  if img.type == nil then error("std.system: image.type is required (\"disk\" for image.backend = \"linux\")", level) end
+  if img.type ~= "disk" then
+    error("std.system: image.backend = \"linux\" requires image.type = \"disk\" (got \"" .. tostring(img.type) .. "\")", level)
+  end
+  if platform ~= nil then
+    if platform.os ~= "linux" then
+      error("std.system: image.backend = \"linux\" requires a Linux target (platform.os is '" .. tostring(platform.os) .. "')", level)
+    end
+    if type(platform.target) ~= "string" or not platform.target:match("^aarch64%-") then
+      error("std.system: image.backend = \"linux\" currently targets aarch64-linux (got '" .. tostring(platform.target) .. "')", level)
+    end
+  end
+  if img.jails ~= nil then
+    error("std.system: image.jails is FreeBSD-only and cannot be realized on the installed Linux target", level)
+  end
+  if img.linux ~= nil then
+    error("std.system: image.linux (FreeBSD Linuxulator) is FreeBSD-only and cannot be used with image.backend = \"linux\"", level)
+  end
+  if img.loader_conf ~= nil then
+    error("std.system: image.loader_conf is FreeBSD-only and cannot be realized on the installed Linux target", level)
+  end
+  if img.keymap ~= nil then
+    error("std.system: image.keymap (FreeBSD vt keymap) is FreeBSD-only and cannot be realized on the installed Linux target", level)
+  end
+  if img.kernel ~= nil then
+    local key = type(img.kernel) == "userdata" and H.refkey(img.kernel) or ""
+    if key:sub(1, 4) ~= "pkg:" then
+      error("std.system: image.kernel on image.backend = \"linux\" must be omitted (default Linux kernel) or a package reference", level)
+    end
+  end
+  for k, v in sorted_pairs(img) do
+    local choices = IMAGE_FIELDS[k]
+    if choices then
+      local ok = false
+      for _, c in ipairs(choices) do ok = ok or v == c end
+      if not ok then
+        error("std.system: image." .. k .. " must be one of: " .. concat(choices, ", ") .. " (got " .. tostring(v) .. ")", level)
+      end
+    elseif IMAGE_STRINGS[k] then
+      if type(v) ~= "string" then error("std.system: image." .. k .. " must be a string", level) end
+      if k == "timezone" and (not v:match("^[%w_+-]+[%w_+/-]*$") or v:find("//") or v:sub(-1) == "/") then
+        error("std.system: image.timezone must be a time zone name like \"Europe/Helsinki\" or \"UTC\", not '" .. v .. "'", level)
+      end
+      if k == "locale" and not v:match("^%a%a%a?_%u%u%.[%w-]+$") then
+        error("std.system: image.locale must be a locale like \"fi_FI.UTF-8\" or \"en_US.UTF-8\", not '" .. v .. "'", level)
+      end
+    elseif k == "kernel" then
+      -- checked above
+    elseif k == "network" then
+      check_network(v, level + 1)
+    elseif k == "ntp" then
+      if type(v) == "table" then
+        check_services({ ntpd = v }, level + 1, "image.ntp")
+      elseif type(v) ~= "boolean" then
+        error("std.system: image.ntp must be true, false or { servers = { \"host\", ... } }", level)
+      end
+    elseif k == "services" then
+      check_services(v, level + 1)
+      if type(v) == "table" then
+        if v.syslogd == true then
+          error("std.system: image.services.syslogd is FreeBSD-only and cannot be realized on the installed Linux target", level)
+        end
+        for i = 1, #v do
+          if v[i] == "syslogd" then
+            error("std.system: image.services: 'syslogd' is FreeBSD-only and cannot be realized on the installed Linux target", level)
+          end
+        end
+      end
+    elseif k == "authorized_keys" or k == "switch_users" or k == "doas_rules" or k == "substituters" then
+      if type(v) ~= "table" then error("std.system: image." .. k .. " must be a list of strings", level) end
+      for i = 1, #v do
+        if type(v[i]) ~= "string" or v[i]:find("\n") then error("std.system: image." .. k .. "[" .. i .. "] must be a one-line string", level) end
+        if k == "substituters" and not v[i]:match("^https?://[^%s]+$") and not v[i]:match("^file:///[^%s]*$") then
+          error("std.system: image.substituters[" .. i .. "] must be an http(s):// or file:/// cache URL, not '" .. v[i] .. "'", level)
+        end
+      end
+    elseif k == "users" then
+      check_users(v, level + 1)
+    elseif k == "autologin" or k == "ssh" or k == "persist" or k == "installer" or k == "grow_root" then
+      if type(v) ~= "boolean" then error("std.system: image." .. k .. " must be a boolean", level) end
+    elseif k == "esp_size" then
+      if mtype(v) ~= "integer" or v < 64 then
+        error("std.system: image.esp_size must be an integer >= 64 (MiB)", level)
+      end
+    elseif k == "data_mount" then
+      check_data_mount(v, level + 1)
+    elseif k == "enewald" then
+      local key = type(v) == "userdata" and H.refkey(v) or ""
+      if not (v == "locked" or key:sub(1, 4) == "pkg:") then
+        error("std.system: image.enewald must be \"locked\" (the binary pinned in enewald.lock) or a package reference", level)
+      end
+    elseif k == "config" then
+      local key = type(v) == "userdata" and H.refkey(v) or nil
+      if not (key and key:sub(1, 12) == "path:true:.:") then
+        error("std.system: image.config must be std.source(\".\") (the config root, in a git working tree)", level)
+      end
+    else
+      error("std.system: image: unknown field '" .. tostring(k) .. "'", level)
+    end
+  end
+  for _, u in ipairs(img.switch_users or {}) do
+    if not (img.users and img.users[u]) then
+      error("std.system: image.switch_users: '" .. u .. "' is not in image.users", level)
+    end
+  end
+  local rp = img.root_password
+  if rp ~= nil and rp ~= "" and rp ~= "*" and (not rp:match("^%$") or rp:find("[:\n]")) then
+    error("std.system: image.root_password must be a crypt(3) hash (e.g. from `openssl passwd -6`), '*' or ''", level)
+  end
+end
+
+local function check_image(img, level, platform)
   if type(img) ~= "table" then error("std.system: 'image' must be a table (or function(flags, platform) -> table)", level) end
   if img.type == "initramfs" then
     for k in sorted_pairs(img) do
@@ -1201,6 +1340,10 @@ local function check_image(img, level)
     return
   end
   if img.type == "selfhost" then return check_selfhost(img, level) end
+  if img.backend == "linux" then return check_linux_installed(img, platform, level) end
+  if img.backend == "freebsd" and platform ~= nil and platform.os ~= "freebsd" then
+    error("std.system: image.backend = \"freebsd\" requires a FreeBSD target (platform.os is '" .. tostring(platform.os) .. "')", level)
+  end
   if img.type == "builder" or img.kernel == "linux" then
     if img.type ~= "builder" then error("std.system: image.kernel \"linux\" is only for image.type = \"builder\" or \"selfhost\"", level) end
     return check_builder(img, level)
@@ -1257,8 +1400,14 @@ local function check_image(img, level)
       check_jails(v, img, level + 1)
     elseif k == "linux" then
       check_linux(v, level + 1)
-    elseif k == "autologin" or k == "ssh" or k == "persist" or k == "installer" then
+    elseif k == "autologin" or k == "ssh" or k == "persist" or k == "installer" or k == "grow_root" then
       if type(v) ~= "boolean" then error("std.system: image." .. k .. " must be a boolean", level) end
+    elseif k == "esp_size" then
+      if mtype(v) ~= "integer" or v < 64 then
+        error("std.system: image.esp_size must be an integer >= 64 (MiB)", level)
+      end
+    elseif k == "data_mount" then
+      check_data_mount(v, level + 1)
     elseif k == "enewald" then
       -- enewald on the machine: "locked" is the binary pinned for the
       -- target's system in enewald.lock (`enewald pin-seed`), fetched from
@@ -1902,13 +2051,13 @@ local function evaluate(sys, entry, overrides, platform_override)
   local replace = merge_field(mods, "replace", true, dynamic("replace", "replace(flags) must return a table"))
 
   local image = merge_field(mods, "image", true, dynamic("image", "image(flags, platform) must return a table"))
-  if image ~= nil then check_image(image, 2) end
+  if image ~= nil then check_image(image, 2, platform) end
   local image_pkgs = nil
   local use_enewald = repositories == nil
   for _, repo in ipairs(repositories or {}) do
     if repo == "enewald" then use_enewald = true end
   end
-  if use_enewald and image ~= nil and image.type ~= "initramfs" and image.kernel ~= "linux" then
+  if use_enewald and image ~= nil and image.type ~= "initramfs" and image.kernel ~= "linux" and image.backend ~= "linux" then
     local ip = {}
     for _, n in ipairs({
       "coreutils", "dhcpcd", "doas", "gnugrep", "libarchive",
